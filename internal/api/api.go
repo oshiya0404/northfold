@@ -11,6 +11,7 @@ import (
 
 	"github.com/oshiya0404/northfold/internal/rules"
 	"github.com/oshiya0404/northfold/internal/store"
+	"github.com/oshiya0404/northfold/web"
 )
 
 type Server struct {
@@ -32,6 +33,7 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/transactions", s.addTransaction)
 	mux.HandleFunc("DELETE /api/transactions/{id}", s.deleteTransaction)
 	mux.HandleFunc("GET /api/summary", s.summary)
+	mux.Handle("GET /", http.FileServerFS(web.Files)) // the web page (View)
 	return mux
 }
 
