@@ -1,0 +1,11 @@
+# build output
+/northfold
+/bin/
+
+# local data (your real numbers never go to GitHub)
+/data/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
