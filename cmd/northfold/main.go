@@ -7,15 +7,27 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
+
+	"github.com/oshiya0404/northfold/internal/api"
+	"github.com/oshiya0404/northfold/internal/store"
 )
 
 func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok"))
-	})
+	dataFile := getenv("NORTHFOLD_DATA", "data/northfold.json")
+	st, err := store.Open(dataFile)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	addr := ":8080"
-	log.Printf("Northfold running on http://localhost%s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	addr := ":" + getenv("PORT", "8080")
+	log.Printf("Northfold running on http://localhost%s (data: %s)", addr, dataFile)
+	log.Fatal(http.ListenAndServe(addr, api.New(st).Routes()))
+}
+
+func getenv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
