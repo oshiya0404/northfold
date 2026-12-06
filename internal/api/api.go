@@ -115,6 +115,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/orders", s.private(s.listOrders))
 	mux.HandleFunc("POST /api/orders", s.private(s.placeOrder))
 	mux.HandleFunc("DELETE /api/orders/{id}", s.private(s.cancelOrder))
+	mux.HandleFunc("GET /api/ledger", s.private(s.getLedger))
 
 	mux.Handle("GET /", http.FileServerFS(web.Files)) // the web page (View)
 	return jsonOnly(mux)

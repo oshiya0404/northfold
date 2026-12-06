@@ -158,6 +158,9 @@ func checkBooksBalance(t *testing.T, s *DB, userID int) {
 	if sum != 0 {
 		t.Errorf("user %d: ledger accounts add up to %v, not zero", userID, sum)
 	}
+	if problems, err := s.Reconcile(userID); err != nil || len(problems) > 0 {
+		t.Errorf("user %d: reconcile: %v %v", userID, problems, err)
+	}
 	if bad, _ := s.UnbalancedEntries(); len(bad) > 0 {
 		t.Errorf("unbalanced ledger entries: %v", bad)
 	}

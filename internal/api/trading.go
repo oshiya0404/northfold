@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -135,15 +136,18 @@ type position struct {
 }
 
 type portfolio struct {
-	Cash      rules.Cents `json:"cashCents"`     // free to spend ("buying power")
-	Reserved  rules.Cents `json:"reservedCents"` // set aside for open limit buys
-	Invested  rules.Cents `json:"investedCents"` // live value of all shares
-	Total     rules.Cents `json:"totalCents"`    // cash + reserved + shares
-	Starting  rules.Cents `json:"startingCents"`
-	Gain      rules.Cents `json:"gainCents"` // total - starting: all-time profit or loss
-	GainPct   float64     `json:"gainPct"`
-	DayChange rules.Cents `json:"dayChangeCents"`
-	Positions []position  `json:"positions"`
+	Cash     rules.Cents `json:"cashCents"`     // free to spend ("buying power")
+	Reserved rules.Cents `json:"reservedCents"` // set aside for open limit buys
+	Invested rules.Cents `json:"investedCents"` // live value of all shares
+	Total    rules.Cents `json:"totalCents"`    // cash + reserved + shares
+	Starting rules.Cents `json:"startingCents"`
+	Gain     rules.Cents `json:"gainCents"` // total - starting: all-time profit or loss
+	GainPct  float64     `json:"gainPct"`
+	// The all-time gain, split in two:
+	Realized   rules.Cents `json:"realizedCents"`   // locked in by selling (from the ledger)
+	Unrealized rules.Cents `json:"unrealizedCents"` // on paper: shares you still own, at today's price
+	DayChange  rules.Cents `json:"dayChangeCents"`
+	Positions  []position  `json:"positions"`
 }
 
 func pctOf(part, whole rules.Cents) float64 {
@@ -210,6 +214,12 @@ func (s *Server) buildPortfolio(ctx context.Context, userID int, priceOf priceFu
 		p.DayChange += pos.DayChange
 		p.Positions = append(p.Positions, pos)
 	}
+	if p.Realized, err = s.db.RealizedPnL(userID); err != nil {
+		return portfolio{}, err
+	}
+	for _, pos := range p.Positions {
+		p.Unrealized += pos.Gain
+	}
 	p.Total = p.Cash + p.Reserved + p.Invested
 	p.Gain = p.Total - p.Starting
 	p.GainPct = pctOf(p.Gain, p.Starting)
@@ -232,4 +242,33 @@ func lastClose(t time.Time) time.Time {
 		c = c.AddDate(0, 0, -1)
 	}
 	return c
+}
+
+// GET /api/ledger -> the user's statement: every entry with its lines,
+// account totals, and whether the books reconcile.
+func (s *Server) getLedger(w http.ResponseWriter, r *http.Request, u store.User) {
+	entries, err := s.db.LedgerEntries(u.ID, 200)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	balances, err := s.db.LedgerBalances(u.ID)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	problems, err := s.db.Reconcile(u.ID)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if len(problems) > 0 {
+		log.Printf("RECONCILE FAILED for user %d: %v", u.ID, problems) // a bug: someone must look
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reconciled": len(problems) == 0,
+		"problems":   problems,
+		"balances":   balances,
+		"entries":    entries,
+	})
 }

@@ -65,3 +65,57 @@ func TestUnbalancedEntryIsRefused(t *testing.T) {
 		t.Fatal("an entry that doesn't add up to zero was saved")
 	}
 }
+
+func TestStatementAndRealizedPnL(t *testing.T) {
+	s := newTestDB(t)
+	u, _ := s.CreateUser("a@example.com", "h")
+	s.MarketOrder(u.ID, "AAPL", Buy, 10, 100_00, tradeTime)
+	s.MarketOrder(u.ID, "AAPL", Sell, 4, 125_00, tradeTime) // sold $400 of cost for $500
+
+	if pnl, _ := s.RealizedPnL(u.ID); pnl != 100_00 {
+		t.Fatalf("realized = %v, want +$100", pnl)
+	}
+	entries, err := s.LedgerEntries(u.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Newest first: the sale, the buy, then the opening $100k.
+	if len(entries) != 3 || entries[0].Memo != "Sell 4 AAPL at $125.00" || entries[2].Memo[:7] != "Opening" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if len(entries[0].Lines) != 3 || entries[0].OrderID == nil {
+		t.Fatalf("a sale has 3 lines (cash, shares, profit) and points at its order: %+v", entries[0])
+	}
+	for _, e := range entries {
+		var sum rules.Cents
+		for _, l := range e.Lines {
+			sum += l.Amount
+		}
+		if sum != 0 {
+			t.Fatalf("entry %q adds up to %v", e.Memo, sum)
+		}
+	}
+	if problems, _ := s.Reconcile(u.ID); len(problems) != 0 {
+		t.Fatalf("books don't reconcile: %v", problems)
+	}
+}
+
+// Reconcile must actually notice when something is wrong: tamper with the
+// balance directly (as a bug or a bad manual edit might) and check.
+func TestReconcileCatchesTampering(t *testing.T) {
+	s := newTestDB(t)
+	u, _ := s.CreateUser("a@example.com", "h")
+	s.MarketOrder(u.ID, "TD", Buy, 10, 60_00, tradeTime)
+
+	s.db.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + 1 WHERE user_id = ?`, u.ID) // one cent from nowhere
+	s.db.Exec(`DELETE FROM holdings WHERE user_id = ?`, u.ID)                              // shares vanish
+
+	problems, err := s.Reconcile(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 2 {
+		t.Fatalf("problems = %v, want the 1-cent cash difference and the missing shares", problems)
+	}
+	t.Logf("found: %v", problems)
+}

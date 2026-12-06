@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/oshiya0404/northfold/internal/rules"
@@ -118,4 +120,136 @@ func (s *DB) UnbalancedEntries() ([]int, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// ---------- reading the books ----------
+
+// LedgerLine and LedgerEntry are the statement the user sees.
+type LedgerLine struct {
+	Account string      `json:"account"`
+	Amount  rules.Cents `json:"amountCents"`
+}
+
+type LedgerEntry struct {
+	ID      int          `json:"id"`
+	At      string       `json:"at"`
+	Memo    string       `json:"memo"`
+	OrderID *int         `json:"orderId,omitempty"`
+	Lines   []LedgerLine `json:"lines"`
+}
+
+// LedgerEntries returns the user's most recent entries, newest first.
+func (s *DB) LedgerEntries(userID, limit int) ([]LedgerEntry, error) {
+	rows, err := s.db.Query(`SELECT e.id, e.at, e.memo, e.order_id, l.account, l.amount_cents
+		FROM (SELECT * FROM ledger_entries WHERE user_id = ? ORDER BY id DESC LIMIT ?) e
+		JOIN ledger_lines l ON l.entry_id = e.id
+		ORDER BY e.id DESC, l.amount_cents DESC`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LedgerEntry{}
+	for rows.Next() {
+		var e LedgerEntry
+		var l LedgerLine
+		if err := rows.Scan(&e.ID, &e.At, &e.Memo, &e.OrderID, &l.Account, &l.Amount); err != nil {
+			return nil, err
+		}
+		// Rows come one per LINE; start a new entry when the id changes.
+		if n := len(out); n > 0 && out[n-1].ID == e.ID {
+			out[n-1].Lines = append(out[n-1].Lines, l)
+			continue
+		}
+		e.Lines = []LedgerLine{l}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// RealizedPnL is the profit (positive) or loss (negative) from shares
+// already sold. The ledger keeps profit as a credit (negative), so flip it.
+func (s *DB) RealizedPnL(userID int) (rules.Cents, error) {
+	var b rules.Cents
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(l.amount_cents), 0) FROM ledger_lines l
+		JOIN ledger_entries e ON e.id = l.entry_id WHERE e.user_id = ? AND l.account = ?`, userID, acctPnL).Scan(&b)
+	return -b, err
+}
+
+// Reconcile compares the ledger with the balances the app uses day to day
+// (cash, money set aside, shares owned), the way a bank reconciles its books
+// every night. An empty list means everything matches.
+func (s *DB) Reconcile(userID int) ([]string, error) {
+	// Read everything in ONE transaction so a trade happening at the same
+	// moment can't make the two sides look different.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var problems []string
+	books := map[string]rules.Cents{}
+	rows, err := tx.Query(`SELECT l.account, SUM(l.amount_cents) FROM ledger_lines l
+		JOIN ledger_entries e ON e.id = l.entry_id WHERE e.user_id = ? GROUP BY l.account`, userID)
+	if err != nil {
+		return nil, err
+	}
+	var total rules.Cents
+	for rows.Next() {
+		var acct string
+		var sum rules.Cents
+		if err := rows.Scan(&acct, &sum); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		books[acct] = sum
+		total += sum
+	}
+	rows.Close()
+	if total != 0 {
+		problems = append(problems, fmt.Sprintf("ledger accounts add up to %v instead of $0.00", total))
+	}
+
+	var cash, reserved rules.Cents
+	err = tx.QueryRow(`SELECT cash_cents FROM paper_cash WHERE user_id = ?`, userID).Scan(&cash)
+	if errors.Is(err, sql.ErrNoRows) {
+		cash = 0 // hasn't traded yet: nothing on the books either
+	} else if err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(quantity * limit_price_cents), 0) FROM orders
+		WHERE user_id = ? AND side = 'buy' AND status = 'open'`, userID).Scan(&reserved); err != nil {
+		return nil, err
+	}
+	if books[acctCash] != cash {
+		problems = append(problems, fmt.Sprintf("cash: ledger %v, balance %v", books[acctCash], cash))
+	}
+	if books[acctReserved] != reserved {
+		problems = append(problems, fmt.Sprintf("money set aside: ledger %v, open orders %v", books[acctReserved], reserved))
+	}
+
+	held := map[string]bool{}
+	hrows, err := tx.Query(`SELECT symbol FROM holdings WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	for hrows.Next() {
+		var sym string
+		if err := hrows.Scan(&sym); err != nil {
+			hrows.Close()
+			return nil, err
+		}
+		held[sym] = true
+		if books[acctSecurities(sym)] <= 0 {
+			problems = append(problems, fmt.Sprintf("%s: shares owned but no cost on the books", sym))
+		}
+	}
+	hrows.Close()
+	for acct, sum := range books {
+		if sym, ok := strings.CutPrefix(acct, "securities:"); ok && sum != 0 && !held[sym] {
+			problems = append(problems, fmt.Sprintf("%s: %v on the books but no shares owned", sym, sum))
+		}
+	}
+	sort.Strings(problems)
+	return problems, nil
 }

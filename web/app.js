@@ -790,7 +790,9 @@ async function loadPortfolio() {
   $("#pf-error").textContent = "";
   $("#pf-total").textContent = money(p.totalCents);
   $("#pf-gain").innerHTML = `<span class="${dir(p.gainCents)}">${signed(p.gainCents)} (${pct(p.gainPct)})</span> all time · ` +
-    `<span class="${dir(p.dayChangeCents)}">${signed(p.dayChangeCents)}</span> today`;
+    `<span class="${dir(p.dayChangeCents)}">${signed(p.dayChangeCents)}</span> today<br>` +
+    `<small>Realized (sold): <span class="${dir(p.realizedCents)}">${signed(p.realizedCents)}</span> · ` +
+    `Unrealized (still own): <span class="${dir(p.unrealizedCents)}">${signed(p.unrealizedCents)}</span></small>`;
   $("#pf-cards").innerHTML = [
     ["Buying power", p.cashCents, "Cash you can spend now"],
     ["Invested", p.investedCents, "Live value of your shares"],
@@ -882,6 +884,7 @@ $("#activity").addEventListener("click", async (e) => {
       orders = await api("DELETE", `/api/orders/${id}`);
       renderActivity();
       loadPortfolio(); // buying power changed
+      loadLedger();
     } catch (err) {
       $("#pf-error").textContent = err.message;
       e.target.disabled = false;
@@ -892,13 +895,54 @@ $("#activity").addEventListener("click", async (e) => {
   if (el) showView("markets", el.dataset.open);
 });
 
+// ---------- statement: the double-entry ledger ----------
+
+// Friendly names for ledger accounts.
+const ACCOUNT = (a) => ({
+  cash: "Cash", reserved: "Set aside for orders", opening: "Starting money", realized_pnl: "Profit / loss (sold)",
+})[a] || (a.startsWith("securities:") ? `${a.slice(11)} shares (at cost)` : a);
+
+// What you have first (cash, set aside, shares), then where it came from.
+const rank = (a) => a === "cash" ? 0 : a === "reserved" ? 1 : a.startsWith("securities:") ? 2 : a === "opening" ? 3 : 4;
+
+async function loadLedger() {
+  try {
+    const l = await api("GET", "/api/ledger");
+    const badge = $("#recon");
+    badge.className = `badge ${l.reconciled ? "filled" : "rejected"}`;
+    badge.textContent = l.reconciled ? "✓ Books balance" : "⚠ Books don't balance";
+    badge.title = l.reconciled ? "The ledger matches your cash, money set aside and shares, to the cent." : l.problems.join("; ");
+
+    $("#books").innerHTML = Object.entries(l.balances)
+      .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+      .map(([acct, c]) => `<div><dt>${esc(ACCOUNT(acct))}</dt><dd>${money(c)}</dd></div>`).join("");
+
+    $("#ledger").innerHTML = l.entries.length ? `
+      <table class="quotes">
+        <thead><tr><th>When</th><th>What happened</th><th>Account</th><th class="num">Debit (+)</th><th class="num">Credit (−)</th></tr></thead>
+        <tbody>${l.entries.map((e) => e.lines.map((ln, i) => `
+          <tr class="${i === 0 ? "entry-first" : ""}">
+            <td>${i === 0 ? stamp(e.at) : ""}</td>
+            <td>${i === 0 ? esc(e.memo) : ""}</td>
+            <td>${esc(ACCOUNT(ln.account))}</td>
+            <td class="num">${ln.amountCents > 0 ? money(ln.amountCents) : ""}</td>
+            <td class="num">${ln.amountCents < 0 ? money(-ln.amountCents) : ""}</td>
+          </tr>`).join("")).join("")}
+        </tbody>
+      </table>` : '<p class="hint">Nothing yet: your first trade adds the $100,000 starting entry.</p>';
+  } catch (err) {
+    $("#pf-error").textContent = err.message;
+  }
+}
+
 function openPortfolio() {
   loadPortfolio();
   loadHistory();
   loadActivity();
+  loadLedger();
   // Refresh every 15 seconds while you're looking: prices keep moving.
   clearInterval(pfTimer);
-  pfTimer = setInterval(() => { loadPortfolio(); loadActivity(); }, 15000); // waiting orders may fill
+  pfTimer = setInterval(() => { loadPortfolio(); loadActivity(); loadLedger(); }, 15000); // waiting orders may fill
 }
 
 // ---------- start ----------

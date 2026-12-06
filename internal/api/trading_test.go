@@ -252,3 +252,39 @@ func TestConcurrentBuysCannotOverspend(t *testing.T) {
 		t.Fatalf("cash %v, shares %d: want $1,000 left and 330 shares", p.Cash, p.Positions[0].Quantity)
 	}
 }
+
+func TestLedgerEndpointAndRealizedSplit(t *testing.T) {
+	b, prices := newTradingServer(t)
+	prices.set("SHOP", 100_00, 100_00)
+	b.call("POST", "/api/orders", `{"symbol":"SHOP","side":"buy","type":"market","quantity":10}`, nil)
+	prices.set("SHOP", 120_00, 100_00)
+	b.call("POST", "/api/orders", `{"symbol":"SHOP","side":"sell","type":"market","quantity":4}`, nil)
+	prices.set("SHOP", 130_00, 100_00)
+
+	// Sold 4 at +$20 each = $80 realized; 6 still held at +$30 each = $180 on paper.
+	var p portfolio
+	b.call("GET", "/api/portfolio", "", &p)
+	if p.Realized != 80_00 || p.Unrealized != 180_00 || p.Gain != p.Realized+p.Unrealized {
+		t.Fatalf("realized %v unrealized %v total %v, want +$80 + $180 = $260", p.Realized, p.Unrealized, p.Gain)
+	}
+
+	var l struct {
+		Reconciled bool                   `json:"reconciled"`
+		Balances   map[string]rules.Cents `json:"balances"`
+		Entries    []store.LedgerEntry    `json:"entries"`
+	}
+	if code := b.call("GET", "/api/ledger", "", &l); code != http.StatusOK {
+		t.Fatalf("ledger = %d", code)
+	}
+	if !l.Reconciled || len(l.Entries) != 3 || l.Balances["securities:SHOP"] != 600_00 {
+		t.Fatalf("ledger = %+v", l)
+	}
+
+	// Another user sees only their own (empty) books.
+	other := newBrowser(t, b.ts)
+	other.signup("b@example.com")
+	other.call("GET", "/api/ledger", "", &l)
+	if len(l.Entries) != 0 {
+		t.Fatalf("user B sees user A's ledger: %+v", l.Entries)
+	}
+}
