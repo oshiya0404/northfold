@@ -146,6 +146,34 @@ $("#txn-form").addEventListener("submit", async (e) => {
   } catch (err) { showError(err); }
 });
 
+// ---------- "can I deposit this?" ----------
+
+$("#check-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const out = $("#check-result");
+  try {
+    const r = await api("POST", "/api/check", { type: e.target.type.value, amountCents: toCents(e.target.amount.value) });
+    out.className = "result " + (r.ok ? "ok" : "bad");
+    out.textContent = r.message;
+    showError();
+  } catch (err) { showError(err); }
+});
+
+// ---------- "where should my next dollar go?" ----------
+
+$("#suggest-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    const list = await api("GET",
+      `/api/suggest?incomeCents=${toCents(f.income.value)}&firstHome=${f.firstHome.checked}`);
+    $("#suggestions").innerHTML = list.length
+      ? list.map((s) => `<li><b>${s.account}</b> (${money(s.room)} room)<br><span>${esc(s.reason)}</span></li>`).join("")
+      : "<li>No room left in any account this year.</li>";
+    showError();
+  } catch (err) { showError(err); }
+});
+
 // ---------- start ----------
 
 async function refresh() {

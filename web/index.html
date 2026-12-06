@@ -15,6 +15,29 @@
   <main>
     <section id="room" class="cards"></section>
 
+    <section class="panel two">
+      <div>
+        <h2>Can I deposit this?</h2>
+        <form id="check-form" class="row">
+          <label>Account
+            <select name="type"><option>TFSA</option><option>FHSA</option><option>RRSP</option></select>
+          </label>
+          <label>Amount ($) <input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <button>Check</button>
+        </form>
+        <p id="check-result" class="result"></p>
+      </div>
+      <div>
+        <h2>Where should my next dollar go?</h2>
+        <form id="suggest-form" class="row">
+          <label>Yearly income ($) <input name="income" type="number" min="0" step="1000" required></label>
+          <label class="inline"><input name="firstHome" type="checkbox"> Saving for a first home</label>
+          <button>Suggest</button>
+        </form>
+        <ol id="suggestions"></ol>
+      </div>
+    </section>
+
     <section class="panel">
       <h2>Your profile</h2>
       <form id="profile-form" class="row">
