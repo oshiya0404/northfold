@@ -55,6 +55,7 @@ Northfold combines deposits from every institution and applies the CRA rules its
 
 ```
 cmd/northfold/        main.go: starts the server, reads settings from environment variables
+cmd/loadtest/         sends realistic traffic to a running server and reports latency percentiles
 internal/rules/       the CRA math (pure functions, no web or database code)
 internal/db/          opens SQLite, runs numbered migrations (migrations/001_init.sql, ...)
 internal/store/       MODEL: users, sessions, resets, accounts, transactions, watchlist, orders, holdings
@@ -114,6 +115,34 @@ web/                  VIEW: HTML, CSS and JS, embedded into the Go binary
 | `GET /api/portfolio/history?range=` | Account value over time |
 
 All endpoints except signup, login, logout and password reset require a login.
+
+## Performance and correctness, measured
+
+Measured on a 2-vCPU cloud VM (Intel Xeon 2.3 GHz), with the load generator running on the same machine and SQLite as the database.
+
+| What | Result |
+|---|---|
+| Load test, 20 s, 32 concurrent workers, 8 users | **23,076 requests, about 1,150/s, 0 errors** |
+| `POST /api/orders` latency (each is a full transaction plus a ledger entry) | p50 **21 ms**, p95 **48 ms**, p99 **65 ms** |
+| `GET /api/portfolio` latency (live prices plus profit and loss) | p50 30 ms, p95 63 ms, p99 83 ms |
+| Books after the load test (6,894 orders) | **0** unbalanced entries, **0** accounts out of reconciliation |
+| Market order in the store (benchmark) | 0.74 ms per order, committed to disk |
+| TFSA room with 100 transactions (benchmark) | 260 ns, 0 allocations |
+| Price hub: 500 viewers on one stock for 1 s | 10,000 updates delivered from **20** data-provider calls (about 10,000 without the hub) |
+| Concurrency stress test | 4,000 random operations from 40 goroutines: no money created or lost, checked after every round |
+| 50 simultaneous $3,000 buys against $100,000 | exactly 33 filled, 17 refused, $1,000 left |
+| 10 simultaneous retries of one order (same idempotency key) | 1 order placed (10 without the key) |
+| CRA rules | 10,000 random histories against a reference calculator, plus a fuzzer (1.7 M cases in 30 s) |
+| Tests | 144 tests, **81% statement coverage** (rules 98%, rate limiter 100%) |
+
+Most of these tests were also run against **deliberately broken code** to confirm they fail when they should (mutation testing).
+
+```bash
+go run ./cmd/northfold                         # terminal 1
+go run ./cmd/loadtest -duration 20s            # terminal 2
+go test -bench=. -benchmem ./internal/store ./internal/rules
+go test -cover ./...
+```
 
 ## Run it
 

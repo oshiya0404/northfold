@@ -9,7 +9,7 @@ import (
 )
 
 // newTestDB gives each test its own fresh SQLite file.
-func newTestDB(t *testing.T) *DB {
+func newTestDB(t testing.TB) *DB {
 	t.Helper()
 	conn, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
