@@ -122,6 +122,9 @@ func TestLimitBuyReservesCashAndFillsAtBetterPrice(t *testing.T) {
 	if c, _ := s.Cash(u.ID); c != StartingCash-9_000_00 {
 		t.Fatalf("cash = %v: $9,000 should be set aside", c)
 	}
+	if r, _ := s.Reserved(u.ID); r != 9_000_00 {
+		t.Fatalf("reserved = %v, want $9,000", r)
+	}
 	// The reserved cash can't be spent again.
 	if _, err := s.MarketOrder(u.ID, "AAPL", Buy, 1, 95_000_00, tradeTime); err != ErrNotEnoughCash {
 		t.Fatalf("spent reserved cash: %v", err)

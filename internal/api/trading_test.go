@@ -1,0 +1,139 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/oshiya0404/northfold/internal/market"
+)
+
+// fakeMarket: prices we set by hand, so the test knows the exact numbers.
+type fakeMarket struct {
+	mu    sync.Mutex
+	price map[string][2]market.Cents // symbol -> {price now, yesterday's close}
+}
+
+func (f *fakeMarket) set(sym string, now, prev market.Cents) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.price[sym] = [2]market.Cents{now, prev}
+}
+func (f *fakeMarket) Name() string { return "fake" }
+func (f *fakeMarket) Quote(_ context.Context, sym string) (market.Quote, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.price[sym]
+	if !ok {
+		return market.Quote{}, market.ErrUnknownSymbol
+	}
+	return market.Quote{Symbol: sym, Price: p[0], PrevClose: p[1], Time: time.Now()}, nil
+}
+func (f *fakeMarket) Bars(context.Context, string, market.Range) ([]market.Bar, error) {
+	return nil, nil
+}
+func (f *fakeMarket) Search(context.Context, string) ([]market.Asset, error) { return nil, nil }
+
+func newTradingServer(t *testing.T) (*browser, *fakeMarket) {
+	ts, srv := newTestServerWithHandle(t)
+	f := &fakeMarket{price: map[string][2]market.Cents{}}
+	srv.market, srv.hub = f, market.NewHub(f)
+	b := newBrowser(t, ts)
+	b.signup("a@example.com")
+	return b, f
+}
+
+func TestMarketOrderAndPortfolio(t *testing.T) {
+	b, prices := newTradingServer(t)
+	prices.set("AAPL", 200_00, 195_00)
+
+	var o map[string]any
+	if code := b.call("POST", "/api/orders", `{"symbol":"aapl","side":"buy","type":"market","quantity":10}`, &o); code != http.StatusCreated {
+		t.Fatalf("buy = %d %v", code, o)
+	}
+	if o["status"] != "filled" || o["fillPriceCents"] != float64(200_00) || o["symbol"] != "AAPL" {
+		t.Fatalf("order = %v", o)
+	}
+
+	// The price rises to $230: 10 shares bought at $200 are up $300 (+15%).
+	prices.set("AAPL", 230_00, 220_00)
+	var p portfolio
+	b.call("GET", "/api/portfolio", "", &p)
+	if p.Cash != 98_000_00 || p.Invested != 2_300_00 || p.Total != 100_300_00 || p.Gain != 300_00 {
+		t.Fatalf("portfolio = %+v", p)
+	}
+	pos := p.Positions[0]
+	if pos.Gain != 300_00 || pos.GainPct != 15 || pos.DayChange != 100_00 || !pos.PriceIsLive {
+		t.Fatalf("position = %+v (want +$300, +15%%, +$100 today)", pos)
+	}
+}
+
+func TestOrderErrors(t *testing.T) {
+	b, prices := newTradingServer(t)
+	prices.set("TD", 60_00, 60_00)
+	cases := []struct {
+		body string
+		want int
+	}{
+		{`{"symbol":"TD","side":"buy","type":"market","quantity":5000}`, http.StatusUnprocessableEntity}, // $300k > $100k
+		{`{"symbol":"TD","side":"sell","type":"market","quantity":1}`, http.StatusUnprocessableEntity},   // own none
+		{`{"symbol":"TD","side":"buy","type":"market","quantity":0}`, http.StatusBadRequest},
+		{`{"symbol":"TD","side":"buy","type":"stop","quantity":1}`, http.StatusBadRequest},
+		{`{"symbol":"TD","side":"buy","type":"limit","quantity":1}`, http.StatusBadRequest}, // no limit price
+		{`{"symbol":"ZZZZ","side":"buy","type":"market","quantity":1}`, http.StatusNotFound},
+		{`{"symbol":"TD","side":"buy","type":"market","quantity":1,"priceCents":1}`, http.StatusBadRequest}, // can't send your own price
+	}
+	for _, c := range cases {
+		if code := b.call("POST", "/api/orders", c.body, nil); code != c.want {
+			t.Errorf("%s = %d, want %d", c.body, code, c.want)
+		}
+	}
+}
+
+func TestLimitOrderWaitsThenCancels(t *testing.T) {
+	b, prices := newTradingServer(t)
+	prices.set("SHOP", 100_00, 100_00)
+
+	var o map[string]any
+	b.call("POST", "/api/orders", `{"symbol":"SHOP","side":"buy","type":"limit","quantity":10,"limitPriceCents":9000}`, &o)
+	if o["status"] != "open" {
+		t.Fatalf("limit below the price should wait: %v", o)
+	}
+	var p portfolio
+	b.call("GET", "/api/portfolio", "", &p)
+	if p.Reserved != 900_00 || p.Total != 100_000_00 {
+		t.Fatalf("reserved cash still counts in the total: %+v", p)
+	}
+
+	id := int(o["id"].(float64))
+	path := "/api/orders/" + strconv.Itoa(id)
+	if code := b.call("DELETE", path, "", nil); code != http.StatusOK {
+		t.Fatalf("cancel = %d", code)
+	}
+	if code := b.call("DELETE", path, "", nil); code != http.StatusNotFound {
+		t.Fatalf("cancel twice = %d", code)
+	}
+
+	// Another user can't cancel or see my orders.
+	other := newBrowser(t, b.ts)
+	other.signup("b@example.com")
+	var list []map[string]any
+	other.call("GET", "/api/orders", "", &list)
+	if len(list) != 0 {
+		t.Fatalf("user B sees user A's orders: %v", list)
+	}
+}
+
+func TestLimitOrderAlreadyPastTheLimitFillsNow(t *testing.T) {
+	b, prices := newTradingServer(t)
+	prices.set("RY", 120_00, 120_00)
+	var o map[string]any
+	// "Buy at $125 or less" when it's $120: fills immediately at $120.
+	b.call("POST", "/api/orders", `{"symbol":"RY","side":"buy","type":"limit","quantity":2,"limitPriceCents":12500}`, &o)
+	if o["status"] != "filled" || o["fillPriceCents"] != float64(120_00) {
+		t.Fatalf("order = %v", o)
+	}
+}

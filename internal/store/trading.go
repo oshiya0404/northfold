@@ -393,3 +393,12 @@ func (s *DB) fillOne(id int, price rules.Cents, now time.Time) (bool, error) {
 	}
 	return true, tx.Commit()
 }
+
+// Reserved is the cash set aside for the user's open limit buys.
+// Total account value = cash + reserved + shares.
+func (s *DB) Reserved(userID int) (rules.Cents, error) {
+	var c rules.Cents
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(quantity * limit_price_cents), 0) FROM orders
+		WHERE user_id = ? AND side = 'buy' AND status = 'open'`, userID).Scan(&c)
+	return c, err
+}
