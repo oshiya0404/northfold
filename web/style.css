@@ -123,3 +123,36 @@ button.star { background: none; color: #f5a524; font-size: 18px; padding: 0 4px;
 @keyframes flashDown { from { background: var(--bad-soft); } to { background: transparent; } }
 .flash-up { animation: flashUp 1s ease-out; }
 .flash-down { animation: flashDown 1s ease-out; }
+
+/* ---------- one stock ---------- */
+.open { cursor: pointer; }
+b.open:hover, .results .open:hover b { color: var(--sky-ink); text-decoration: underline; }
+.index.open:hover { border-color: var(--sky); }
+button.back { margin-bottom: 10px; }
+.stock-head { display: flex; justify-content: space-between; align-items: flex-start; }
+.stock-head h2 { font-size: 24px; margin: 0; }
+.stock-head .hint { margin: 2px 0 0; }
+button.star.big { font-size: 26px; }
+.stock-price { display: flex; align-items: baseline; gap: 12px; margin: 8px 0 12px; }
+.stock-price [data-field="price"] { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stock-change { font-size: 15px; font-weight: 600; }
+.ranges { display: inline-flex; gap: 4px; background: var(--sky-soft); padding: 4px; border-radius: 10px; }
+.range { background: none; color: var(--sky-ink); padding: 6px 14px; }
+.range.active { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px rgba(15, 37, 51, .12); }
+.period { font-size: 14px; color: var(--muted); margin: 12px 0 4px; }
+.period span { font-weight: 600; }
+.chart { position: relative; min-height: 326px; }
+.chart svg { display: block; touch-action: pan-y; }
+.tip { position: absolute; top: -6px; width: 190px; white-space: nowrap; text-align: center; font-size: 12px; font-weight: 600;
+  background: var(--ink); color: #fff; border-radius: 6px; padding: 4px 6px; pointer-events: none; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0 0; }
+.stats div { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+.stats dt { font-size: 12px; color: var(--muted); }
+.stats dd { margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+.chart .grid { stroke: #dfeaf2; stroke-width: 1; }
+.chart .axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .base { stroke: var(--muted); stroke-dasharray: 2 4; stroke-width: 1; }
+.chart .cross { stroke: var(--muted); stroke-dasharray: 3 3; }
+.chart .vol rect { fill: #b9d3e3; }
+.period .legend { font-weight: 400; margin-left: 8px; font-size: 12px; }

@@ -329,6 +329,9 @@ const dir = (c) => (c > 0 ? "up" : c < 0 ? "down" : "");
 
 async function loadMarkets() {
   $("#market-error").textContent = "";
+  detail = null;
+  $("#stock-view").hidden = true;
+  $("#market-lists").hidden = false;
   try {
     watchlist = await api("GET", "/api/watchlist");
   } catch (err) {
@@ -342,7 +345,7 @@ async function loadMarkets() {
 
 function renderIndexes() {
   $("#indexes").innerHTML = INDEXES.map((ix) => `
-    <div class="index" data-symbol="${ix.symbol}">
+    <div class="index open" data-symbol="${ix.symbol}" data-open="${ix.symbol}" data-name="${ix.label}">
       <div class="ix-label">${ix.label} <span>${ix.symbol}</span></div>
       <div class="ix-price" data-field="price">—</div>
       <div class="ix-change" data-field="change">&nbsp;</div>
@@ -354,7 +357,7 @@ function renderWatchlist() {
   $("#watch-empty").hidden = watchlist.length > 0;
   $("#watchlist").innerHTML = watchlist.map((sym) => `
     <tr data-symbol="${esc(sym)}">
-      <td><b>${esc(sym)}</b></td>
+      <td><b class="open" data-open="${esc(sym)}">${esc(sym)}</b></td>
       <td class="num" data-field="price">—</td>
       <td class="num" data-field="change">&nbsp;</td>
       <td class="num"><button class="link" data-unwatch="${esc(sym)}" title="Remove from watchlist">✕</button></td>
@@ -368,8 +371,10 @@ function paint(q, flash = true) {
   const prev = quotes[q.symbol];
   quotes[q.symbol] = q;
   document.querySelectorAll(`[data-symbol="${q.symbol}"]`).forEach((el) => {
-    el.querySelector('[data-field="price"]').textContent = money(q.priceCents);
+    const price = el.querySelector('[data-field="price"]');
     const ch = el.querySelector('[data-field="change"]');
+    if (!price || !ch) return; // not a price display
+    price.textContent = money(q.priceCents);
     ch.textContent = `${signed(q.changeCents)} (${pct(q.changePct)})`;
     ch.className = ch.className.replace(/\b(up|down)\b/g, "").trim() + " " + dir(q.changeCents);
     if (flash && prev && prev.priceCents !== q.priceCents) {
@@ -390,7 +395,7 @@ let stream = null;
 
 function startStream() {
   stopStream();
-  const symbols = [...new Set([...INDEXES.map((i) => i.symbol), ...watchlist])];
+  const symbols = [...new Set([...INDEXES.map((i) => i.symbol), ...watchlist, ...(detail ? [detail] : [])])];
   // EventSource keeps one request open; the server pushes "quote" events,
   // and the browser reconnects by itself if the connection drops.
   stream = new EventSource(`/api/market/stream?symbols=${symbols.join(",")}`);
@@ -421,7 +426,7 @@ async function runSearch(q) {
     list.innerHTML = results.length
       ? results.map((a) => `
         <li>
-          <span><b>${esc(a.symbol)}</b> ${esc(a.name)} <small>${esc(a.exchange)}</small></span>
+          <span class="open" data-open="${esc(a.symbol)}" data-name="${esc(a.name)}"><b>${esc(a.symbol)}</b> ${esc(a.name)} <small>${esc(a.exchange)}</small></span>
           <button class="star" data-watch="${esc(a.symbol)}" title="Add to watchlist">${watchlist.includes(a.symbol) ? "★" : "☆"}</button>
         </li>`).join("")
       : "<li class='none'>No matches</li>";
@@ -455,6 +460,200 @@ $("#watchlist").addEventListener("click", async (e) => {
     $("#market-error").textContent = err.message;
   }
 });
+
+// ---------- one stock: live price + chart ----------
+
+let detail = null;     // symbol on screen, or null
+let range = "1D";
+
+// Any element with data-open="SYMBOL" opens that stock's page.
+$("#markets-view").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-open]");
+  if (el && !e.target.dataset.watch && !e.target.dataset.unwatch) openStock(el.dataset.open, el.dataset.name);
+});
+
+function openStock(sym, name) {
+  detail = sym;
+  $("#search-results").hidden = true;
+  $("#market-lists").hidden = true;
+  $("#stock-view").hidden = false;
+  $("#stock-symbol").textContent = sym;
+  $("#stock-name").textContent = name || "";
+  $("#stock-live").dataset.symbol = sym;
+  $("#stock-live [data-field=price]").textContent = "—";
+  $("#stock-live [data-field=change]").textContent = "";
+  $("#stock-star").textContent = watchlist.includes(sym) ? "★" : "☆";
+  if (quotes[sym]) paint(quotes[sym], false);
+  if (!name) fillName(sym);
+  startStream();
+  loadChart();
+}
+
+async function fillName(sym) {
+  try {
+    const hits = await api("GET", `/api/market/search?q=${encodeURIComponent(sym)}`);
+    const hit = hits.find((a) => a.symbol === sym);
+    if (hit && detail === sym) $("#stock-name").textContent = `${hit.name} · ${hit.exchange}`;
+  } catch { /* the name is optional */ }
+}
+
+$("#stock-back").addEventListener("click", () => {
+  detail = null;
+  $("#stock-view").hidden = true;
+  $("#market-lists").hidden = false;
+  renderWatchlist();
+  startStream();
+});
+
+$("#stock-star").addEventListener("click", async () => {
+  const on = watchlist.includes(detail);
+  try {
+    watchlist = await api(on ? "DELETE" : "PUT", `/api/watchlist/${encodeURIComponent(detail)}`);
+    $("#stock-star").textContent = on ? "☆" : "★";
+  } catch (err) { $("#market-error").textContent = err.message; }
+});
+
+document.querySelectorAll(".range").forEach((b) => b.addEventListener("click", () => {
+  range = b.dataset.range;
+  document.querySelectorAll(".range").forEach((x) => x.classList.toggle("active", x === b));
+  loadChart();
+}));
+
+async function loadChart() {
+  const sym = detail;
+  $("#chart").innerHTML = '<p class="hint">Loading chart…</p>';
+  try {
+    const res = await api("GET", `/api/market/bars/${encodeURIComponent(sym)}?range=${range}`);
+    if (sym !== detail) return; // user moved on while it loaded
+    drawChart(res.bars);
+  } catch (err) {
+    $("#chart").innerHTML = `<p class="hint">${esc(err.message)}</p>`;
+  }
+}
+
+const LABEL = { "1D": "today", "1W": "past week", "1M": "past month", "1Y": "past year" };
+const when = (t) => new Date(t).toLocaleString("en-CA", range === "1Y" || range === "1M"
+  ? { month: "short", day: "numeric", year: range === "1Y" ? "numeric" : undefined }
+  : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+// niceStep picks a round gap between axis labels ($0.50, $1, $2, $5, $10 ...).
+function niceStep(span, count) {
+  const raw = span / count, pow = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 2.5, 5, 10].map((m) => m * pow).find((st) => st >= raw);
+}
+
+// Where to put date labels along the bottom, and how to word them.
+const TICKS = {
+  "1D": { key: (d) => d.getHours(), every: 3, fmt: (d) => d.toLocaleTimeString("en-CA", { hour: "numeric" }) },
+  "1W": { key: (d) => d.toDateString(), every: 1, fmt: (d) => d.toLocaleDateString("en-CA", { weekday: "short", day: "numeric" }) },
+  "1M": { key: (d) => d.toDateString(), every: 7, fmt: (d) => d.toLocaleDateString("en-CA", { month: "short", day: "numeric" }) },
+  "1Y": { key: (d) => d.getMonth(), every: 2, fmt: (d) => d.toLocaleDateString("en-CA", { month: "short" }) },
+};
+
+// drawChart builds the whole chart as SVG by hand: no chart library needed.
+// Layout: price line on top, volume bars under it, dates along the bottom,
+// price labels down the right side.
+function drawChart(bars) {
+  if (!bars.length) {
+    $("#chart").innerHTML = '<p class="hint">No trades in this period yet (markets may be closed).</p>';
+    $("#period").textContent = "";
+    $("#stats").innerHTML = "";
+    return;
+  }
+  const W = $("#chart").clientWidth || 800;
+  const R = 64;                        // right gutter for price labels
+  const PT = 10, PH = 240;             // price area: top, height
+  const VT = PT + PH + 8, VH = 44;     // volume area under it
+  const H = VT + VH + 24;              // + room for date labels
+  const plotW = W - R;
+
+  const closes = bars.map((b) => b.close);
+  const first = bars[0].open, last = closes[closes.length - 1];
+  const q = quotes[detail];
+  const base = range === "1D" && q ? q.prevCloseCents : first; // what "up or down" is measured against
+  let lo = Math.min(...bars.map((b) => b.low), base), hi = Math.max(...bars.map((b) => b.high), base);
+  const pad = Math.max(1, (hi - lo) * 0.06);
+  lo -= pad; hi += pad;
+
+  const x = (i) => (i / Math.max(1, bars.length - 1)) * plotW;
+  const y = (v) => PT + (1 - (v - lo) / (hi - lo)) * PH;
+  const up = last >= base;
+  const color = up ? "var(--green)" : "var(--bad)";
+
+  // Horizontal grid lines + price labels at round numbers.
+  const step = niceStep(hi - lo, 4);
+  let grid = "";
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    grid += `<line x1="0" x2="${plotW}" y1="${y(v)}" y2="${y(v)}" class="grid"/>
+      <text x="${plotW + 8}" y="${y(v) + 4}" class="axis">${(v / 100).toLocaleString("en-CA", { minimumFractionDigits: step < 100 ? 2 : 0 })}</text>`;
+  }
+
+  // Vertical lines + date labels where the hour/day/month changes.
+  const t = TICKS[range];
+  let lastKey = null, count = 0;
+  bars.forEach((bar, i) => {
+    const d = new Date(bar.time), k = t.key(d);
+    if (k === lastKey) return;
+    lastKey = k;
+    if (i === 0 || count++ % t.every) return;
+    grid += `<line x1="${x(i)}" x2="${x(i)}" y1="${PT}" y2="${VT + VH}" class="grid"/>
+      <text x="${x(i) + 4}" y="${H - 6}" class="axis">${t.fmt(d)}</text>`;
+  });
+
+  // Volume bars, scaled to the busiest bar.
+  const vmax = Math.max(...bars.map((b) => b.volume), 1);
+  const bw = Math.max(1, plotW / bars.length - 1);
+  const vol = bars.map((b, i) => {
+    const h = (b.volume / vmax) * VH;
+    return `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${(VT + VH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}"/>`;
+  }).join("");
+
+  const line = closes.map((c, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(c).toFixed(1)}`).join("");
+  const area = `${line}L${plotW},${PT + PH}L0,${PT + PH}Z`;
+
+  $("#chart").innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img">
+      <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="${color}" stop-opacity=".28"/><stop offset="1" stop-color="${color}" stop-opacity="0"/>
+      </linearGradient></defs>
+      ${grid}
+      <line x1="0" x2="${plotW}" y1="${y(base)}" y2="${y(base)}" class="base"/>
+      <path d="${area}" fill="url(#fill)"/>
+      <path d="${line}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round"/>
+      <g class="vol">${vol}</g>
+      <line id="cross" x1="0" x2="0" y1="${PT}" y2="${VT + VH}" class="cross" visibility="hidden"/>
+      <circle id="dot" r="4" fill="${color}" stroke="#fff" stroke-width="2" visibility="hidden"/>
+    </svg>
+    <div id="tip" class="tip" hidden></div>`;
+
+  const change = last - base;
+  $("#period").innerHTML = `<span class="${dir(change)}">${signed(change)} (${pct((change / base) * 100)})</span> ${LABEL[range]}` +
+    (range === "1D" ? ` <span class="legend">┄ previous close ${money(base)}</span>` : "");
+  $("#stats").innerHTML = [
+    ["Open", money(first)], ["High", money(Math.max(...bars.map((b) => b.high)))],
+    ["Low", money(Math.min(...bars.map((b) => b.low)))],
+    ["Volume", bars.reduce((s, b) => s + b.volume, 0).toLocaleString("en-CA")],
+  ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+
+  // Hover: show the price at the point under the mouse (or finger).
+  const svg = $("#chart svg"), tip = $("#tip");
+  const move = (e) => {
+    const box = svg.getBoundingClientRect();
+    const px = ((e.touches ? e.touches[0].clientX : e.clientX) - box.left) * (W / box.width);
+    const i = Math.max(0, Math.min(bars.length - 1, Math.round((px / plotW) * (bars.length - 1))));
+    $("#cross").setAttribute("x1", x(i)); $("#cross").setAttribute("x2", x(i));
+    $("#cross").setAttribute("visibility", "visible");
+    $("#dot").setAttribute("cx", x(i)); $("#dot").setAttribute("cy", y(closes[i]));
+    $("#dot").setAttribute("visibility", "visible");
+    tip.hidden = false;
+    tip.textContent = `${money(closes[i])} · ${when(bars[i].time)}`;
+    tip.style.left = `${Math.min(box.width - 190, Math.max(0, (x(i) / W) * box.width - 95))}px`;
+  };
+  const leave = () => { tip.hidden = true; $("#cross").setAttribute("visibility", "hidden"); $("#dot").setAttribute("visibility", "hidden"); };
+  svg.addEventListener("mousemove", move);
+  svg.addEventListener("touchmove", move, { passive: true });
+  svg.addEventListener("mouseleave", leave);
+}
 
 // ---------- start ----------
 

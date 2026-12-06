@@ -81,6 +81,33 @@
     <!-- Markets: indexes, search, watchlist with live prices -->
     <div id="markets-view" hidden>
       <p id="feed-note" class="feed-note"></p>
+
+      <!-- One stock, with a chart (shown instead of the lists below) -->
+      <section id="stock-view" class="panel" hidden>
+        <button type="button" id="stock-back" class="linkish back">← Markets</button>
+        <div class="stock-head">
+          <div>
+            <h2 id="stock-symbol"></h2>
+            <p id="stock-name" class="hint"></p>
+          </div>
+          <button type="button" id="stock-star" class="star big" title="Add to watchlist">☆</button>
+        </div>
+        <div class="stock-price" id="stock-live">
+          <span data-field="price">—</span>
+          <span data-field="change" class="stock-change"></span>
+        </div>
+        <div class="ranges" role="group" aria-label="Chart range">
+          <button type="button" data-range="1D" class="range active">1D</button>
+          <button type="button" data-range="1W" class="range">1W</button>
+          <button type="button" data-range="1M" class="range">1M</button>
+          <button type="button" data-range="1Y" class="range">1Y</button>
+        </div>
+        <p id="period" class="period"></p>
+        <div id="chart" class="chart" aria-label="Price chart"></div>
+        <dl id="stats" class="stats"></dl>
+      </section>
+
+      <div id="market-lists">
       <section id="indexes" class="indexes" aria-label="Market indexes"></section>
 
       <section class="panel">
@@ -99,6 +126,7 @@
         </table>
         <p id="watch-empty" class="hint">Search for a stock above and press ☆ to watch it.</p>
       </section>
+      </div>
       <p id="market-error" class="auth-error" role="alert"></p>
     </div>
 
