@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/oshiya0404/northfold/internal/auth"
 	"github.com/oshiya0404/northfold/internal/mail"
+	"github.com/oshiya0404/northfold/internal/market"
 	"github.com/oshiya0404/northfold/internal/rules"
 	"github.com/oshiya0404/northfold/internal/store"
 	"github.com/oshiya0404/northfold/web"
@@ -21,9 +23,10 @@ import (
 
 // Config holds settings that differ between your laptop and production.
 type Config struct {
-	SecureCookies bool        // true in production (HTTPS)
-	BaseURL       string      // e.g. https://northfold.app, used in emailed links
-	Mailer        mail.Mailer // how emails are sent
+	SecureCookies bool            // true in production (HTTPS)
+	BaseURL       string          // e.g. https://northfold.app, used in emailed links
+	Mailer        mail.Mailer     // how emails are sent
+	Market        market.Provider // live prices (or the simulator)
 }
 
 type Server struct {
@@ -32,6 +35,8 @@ type Server struct {
 	secureCookies bool
 	baseURL       string
 	mailer        mail.Mailer
+	market        market.Provider
+	hub           *market.Hub
 }
 
 func New(db *store.DB, cfg Config) *Server {
@@ -41,9 +46,16 @@ func New(db *store.DB, cfg Config) *Server {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "http://localhost:8080"
 	}
+	if cfg.Market == nil {
+		cfg.Market = market.New("", "") // simulator
+	}
 	return &Server{db: db, now: time.Now, secureCookies: cfg.SecureCookies,
-		baseURL: strings.TrimRight(cfg.BaseURL, "/"), mailer: cfg.Mailer}
+		baseURL: strings.TrimRight(cfg.BaseURL, "/"), mailer: cfg.Mailer,
+		market: cfg.Market, hub: market.NewHub(cfg.Market)}
 }
+
+// StartMarket runs the live price loop in the background until ctx ends.
+func (s *Server) StartMarket(ctx context.Context) { go s.hub.Run(ctx) }
 
 // Routes uses Go's built-in router: "METHOD /path/{param}".
 func (s *Server) Routes() http.Handler {
@@ -69,6 +81,12 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/summary", s.private(s.summary))
 	mux.HandleFunc("POST /api/check", s.private(s.check))
 	mux.HandleFunc("GET /api/suggest", s.private(s.suggest))
+
+	// Markets (logged in only, which also protects the data provider's rate limit).
+	mux.HandleFunc("GET /api/market/quote/{symbol}", s.private(s.quote))
+	mux.HandleFunc("GET /api/market/bars/{symbol}", s.private(s.bars))
+	mux.HandleFunc("GET /api/market/search", s.private(s.search))
+	mux.HandleFunc("GET /api/market/stream", s.private(s.stream))
 
 	mux.Handle("GET /", http.FileServerFS(web.Files)) // the web page (View)
 	return jsonOnly(mux)

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/oshiya0404/northfold/internal/api"
 	"github.com/oshiya0404/northfold/internal/db"
 	"github.com/oshiya0404/northfold/internal/mail"
+	"github.com/oshiya0404/northfold/internal/market"
 	"github.com/oshiya0404/northfold/internal/store"
 )
 
@@ -54,12 +56,18 @@ func main() {
 		}
 	}
 
+	// Market data: live from Alpaca when both keys are set, simulated otherwise.
+	prices := market.New(os.Getenv("ALPACA_KEY_ID"), os.Getenv("ALPACA_SECRET_KEY"))
+	log.Printf("market data source: %s", prices.Name())
+
 	addr := ":" + getenv("PORT", "8080")
 	srv := api.New(st, api.Config{
 		SecureCookies: secure,
 		BaseURL:       getenv("NORTHFOLD_BASE_URL", "http://localhost"+addr),
 		Mailer:        mailer,
+		Market:        prices,
 	})
+	srv.StartMarket(context.Background())
 	log.Printf("Northfold running on http://localhost%s (database: %s)", addr, dbPath)
 	log.Fatal(http.ListenAndServe(addr, srv.Routes()))
 }

@@ -19,6 +19,14 @@ import (
 // fixed to June 2026 so results don't change as the calendar moves.
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	ts, _ := newTestServerWithHandle(t)
+	return ts
+}
+
+// newTestServerWithHandle also returns the Server, for tests that need to
+// start background work (like the live price loop).
+func newTestServerWithHandle(t *testing.T) (*httptest.Server, *Server) {
+	t.Helper()
 	conn, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +36,7 @@ func newTestServer(t *testing.T) *httptest.Server {
 	srv.now = func() time.Time { return time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC) }
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(ts.Close)
-	return ts
+	return ts, srv
 }
 
 // browser is a client with its own cookie jar, like one person's browser.
