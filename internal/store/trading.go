@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/oshiya0404/northfold/internal/rules"
@@ -52,11 +53,22 @@ type Holding struct {
 }
 
 // ensureCash gives a user their starting $100k the first time they trade.
-// INSERT OR IGNORE does nothing if the row already exists.
-func ensureCash(tx *sql.Tx, userID int) error {
-	_, err := tx.Exec(`INSERT OR IGNORE INTO paper_cash (user_id, cash_cents) VALUES (?, ?)`, userID, StartingCash)
-	return err
+// INSERT OR IGNORE does nothing if the row already exists; only a real
+// insert writes the "opening balance" entry to the ledger.
+func ensureCash(tx *sql.Tx, userID int, now time.Time) error {
+	res, err := tx.Exec(`INSERT OR IGNORE INTO paper_cash (user_id, cash_cents) VALUES (?, ?)`, userID, StartingCash)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	return post(tx, userID, now, "Opening balance: $100,000 of practice money", 0,
+		line{acctCash, StartingCash}, line{acctOpening, -StartingCash})
 }
+
+// money formats cents for ledger memos, e.g. "$230.00".
+func money(c rules.Cents) string { return c.String() }
 
 // Cash returns the user's paper cash balance.
 func (s *DB) Cash(userID int) (rules.Cents, error) {
@@ -82,15 +94,17 @@ func (s *DB) MarketOrder(userID int, symbol string, side Side, qty int64, price 
 	}
 	defer tx.Rollback()
 
-	if err := fill(tx, userID, symbol, side, qty, price); err != nil {
-		return Order{}, err
-	}
+	// Save the order first so the ledger entry can point at it. If the
+	// fill fails, the transaction is rolled back and the order disappears.
 	res, err := tx.Exec(`INSERT INTO orders (user_id, symbol, side, type, quantity, status, fill_price_cents, created_at, filled_at)
 		VALUES (?, ?, ?, 'market', ?, 'filled', ?, ?, ?)`, userID, symbol, side, qty, price, ts(now), ts(now))
 	if err != nil {
 		return Order{}, err
 	}
 	id, _ := res.LastInsertId()
+	if err := fill(tx, userID, id, symbol, side, qty, price, now); err != nil {
+		return Order{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Order{}, err
 	}
@@ -99,12 +113,14 @@ func (s *DB) MarketOrder(userID int, symbol string, side Side, qty int64, price 
 		Status: "filled", FillPrice: &price, CreatedAt: at, FilledAt: &at}, nil
 }
 
-// fill moves the cash and shares for one trade, inside the caller's
-// transaction. Market orders and limit-order fills both use it.
-func fill(tx *sql.Tx, userID int, symbol string, side Side, qty int64, price rules.Cents) error {
-	if err := ensureCash(tx, userID); err != nil {
+// fill moves the cash and shares for one trade, and records it in the
+// ledger, inside the caller's transaction. Market orders and limit-order
+// fills both use it.
+func fill(tx *sql.Tx, userID int, orderID int64, symbol string, side Side, qty int64, price rules.Cents, now time.Time) error {
+	if err := ensureCash(tx, userID, now); err != nil {
 		return err
 	}
+	sec := acctSecurities(symbol)
 	total := price * rules.Cents(qty)
 
 	var held int64
@@ -129,10 +145,14 @@ func fill(tx *sql.Tx, userID int, symbol string, side Side, qty int64, price rul
 		// New average cost = (old shares × old avg + new shares × price) / all shares.
 		newQty := held + qty
 		newAvg := (avg*rules.Cents(held) + total + rules.Cents(newQty)/2) / rules.Cents(newQty) // rounded
-		_, err = tx.Exec(`INSERT INTO holdings (user_id, symbol, quantity, avg_cost_cents) VALUES (?, ?, ?, ?)
+		if _, err = tx.Exec(`INSERT INTO holdings (user_id, symbol, quantity, avg_cost_cents) VALUES (?, ?, ?, ?)
 			ON CONFLICT (user_id, symbol) DO UPDATE SET quantity = excluded.quantity, avg_cost_cents = excluded.avg_cost_cents`,
-			userID, symbol, newQty, newAvg)
-		return err
+			userID, symbol, newQty, newAvg); err != nil {
+			return err
+		}
+		// Books: cash goes down, the value of shares owned (at cost) goes up.
+		return post(tx, userID, now, fmt.Sprintf("Buy %d %s at %s", qty, symbol, money(price)), orderID,
+			line{sec, total}, line{acctCash, -total})
 	}
 
 	// Selling: you can only sell what you own (no short selling), minus
@@ -145,7 +165,14 @@ func fill(tx *sql.Tx, userID int, symbol string, side Side, qty int64, price rul
 	if held-promised < qty {
 		return ErrNotEnoughShares
 	}
+	// What these shares cost: average cost × shares sold. When selling
+	// everything, take the exact amount left on the books instead, so no
+	// leftover cents from rounding the average stay behind.
+	cost := avg * rules.Cents(qty)
 	if held == qty {
+		if cost, err = balance(tx, userID, sec); err != nil {
+			return err
+		}
 		_, err = tx.Exec(`DELETE FROM holdings WHERE user_id = ? AND symbol = ?`, userID, symbol)
 	} else {
 		// Selling doesn't change the average cost of the shares you keep.
@@ -154,8 +181,13 @@ func fill(tx *sql.Tx, userID int, symbol string, side Side, qty int64, price rul
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`, total, userID)
-	return err
+	if _, err = tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`, total, userID); err != nil {
+		return err
+	}
+	// Books: cash comes in, the shares (at cost) go out, and the difference
+	// is profit (a credit, negative) or loss (a debit, positive).
+	return post(tx, userID, now, fmt.Sprintf("Sell %d %s at %s", qty, symbol, money(price)), orderID,
+		line{acctCash, total}, line{sec, -cost}, line{acctPnL, cost - total})
 }
 
 // Holdings returns what the user owns, alphabetically.
@@ -218,9 +250,15 @@ func (s *DB) LimitOrder(userID int, symbol string, side Side, qty int64, limit r
 		return Order{}, err
 	}
 	defer tx.Rollback()
-	if err := ensureCash(tx, userID); err != nil {
+	if err := ensureCash(tx, userID, now); err != nil {
 		return Order{}, err
 	}
+	res, err := tx.Exec(`INSERT INTO orders (user_id, symbol, side, type, quantity, limit_price_cents, status, created_at)
+		VALUES (?, ?, ?, 'limit', ?, ?, 'open', ?)`, userID, symbol, side, qty, limit, ts(now))
+	if err != nil {
+		return Order{}, err
+	}
+	id, _ := res.LastInsertId()
 
 	if side == Buy {
 		total := limit * rules.Cents(qty)
@@ -232,6 +270,11 @@ func (s *DB) LimitOrder(userID int, symbol string, side Side, qty int64, limit r
 		if n, _ := res.RowsAffected(); n == 0 {
 			return Order{}, ErrNotEnoughCash
 		}
+		// Books: move the money from "cash" to "reserved". Still yours, just not spendable.
+		if err := post(tx, userID, now, fmt.Sprintf("Set aside for limit buy: %d %s at %s", qty, symbol, money(limit)), id,
+			line{acctReserved, total}, line{acctCash, -total}); err != nil {
+			return Order{}, err
+		}
 	} else {
 		var held, promised int64
 		if err := tx.QueryRow(`SELECT
@@ -240,17 +283,12 @@ func (s *DB) LimitOrder(userID int, symbol string, side Side, qty int64, limit r
 			userID, symbol).Scan(&held, &promised); err != nil {
 			return Order{}, err
 		}
-		if held-promised < qty {
+		// promised counts this new order too (it's already inserted).
+		if held-promised < 0 {
 			return Order{}, ErrNotEnoughShares
 		}
 	}
 
-	res, err := tx.Exec(`INSERT INTO orders (user_id, symbol, side, type, quantity, limit_price_cents, status, created_at)
-		VALUES (?, ?, ?, 'limit', ?, ?, 'open', ?)`, userID, symbol, side, qty, limit, ts(now))
-	if err != nil {
-		return Order{}, err
-	}
-	id, _ := res.LastInsertId()
 	if err := tx.Commit(); err != nil {
 		return Order{}, err
 	}
@@ -281,8 +319,12 @@ func (s *DB) CancelOrder(userID, orderID int) error {
 		return err
 	}
 	if side == Buy {
-		if _, err := tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`,
-			limit*rules.Cents(qty), userID); err != nil {
+		total := limit * rules.Cents(qty)
+		if _, err := tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`, total, userID); err != nil {
+			return err
+		}
+		if err := post(tx, userID, time.Now(), fmt.Sprintf("Cancelled order %d: money set aside comes back", orderID), int64(orderID),
+			line{acctCash, total}, line{acctReserved, -total}); err != nil {
 			return err
 		}
 	}
@@ -375,12 +417,16 @@ func (s *DB) fillOne(id int, price rules.Cents, now time.Time) (bool, error) {
 	if side == Buy {
 		// Give back the reserved cash; fill() then charges the real price,
 		// which is the limit or better, so it always fits.
-		if _, err := tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`,
-			limit*rules.Cents(qty), userID); err != nil {
+		total := limit * rules.Cents(qty)
+		if _, err := tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`, total, userID); err != nil {
+			return false, err
+		}
+		if err := post(tx, userID, now, fmt.Sprintf("Limit buy %d filled: release money set aside", id), int64(id),
+			line{acctCash, total}, line{acctReserved, -total}); err != nil {
 			return false, err
 		}
 	}
-	err = fill(tx, userID, symbol, side, qty, price)
+	err = fill(tx, userID, int64(id), symbol, side, qty, price, now)
 	if errors.Is(err, ErrNotEnoughShares) {
 		// Can't happen normally (shares are reserved), but never crash on it.
 		if _, err := tx.Exec(`UPDATE orders SET status = 'rejected', fill_price_cents = NULL, filled_at = NULL WHERE id = ?`, id); err != nil {

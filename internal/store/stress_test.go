@@ -144,7 +144,27 @@ func checkBooksBalance(t *testing.T, s *DB, userID int) {
 	for _, h := range holdings {
 		held[h.Symbol] = h.Quantity
 	}
+	// 4. The double-entry ledger agrees with the balances, and every entry
+	//    in it adds up to zero.
+	books, _ := s.LedgerBalances(userID)
+	if books[acctCash] != cash || books[acctReserved] != reserved {
+		t.Errorf("user %d: ledger says cash %v reserved %v, balances say %v and %v",
+			userID, books[acctCash], books[acctReserved], cash, reserved)
+	}
+	var sum rules.Cents
+	for _, b := range books {
+		sum += b
+	}
+	if sum != 0 {
+		t.Errorf("user %d: ledger accounts add up to %v, not zero", userID, sum)
+	}
+	if bad, _ := s.UnbalancedEntries(); len(bad) > 0 {
+		t.Errorf("unbalanced ledger entries: %v", bad)
+	}
 	for _, sym := range symbols {
+		if (books[acctSecurities(sym)] != 0) != (held[sym] != 0) {
+			t.Errorf("user %d %s: ledger cost %v but holding %d shares", userID, sym, books[acctSecurities(sym)], held[sym])
+		}
 		if held[sym] != shares[sym] {
 			t.Errorf("user %d %s: holding %d shares, order history says %d", userID, sym, held[sym], shares[sym])
 		}
