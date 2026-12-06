@@ -14,7 +14,7 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (res.status === 204) return null;
-  if (res.status === 401 && !path.startsWith("/api/login") && !path.startsWith("/api/signup")) {
+  if (res.status === 401 && path.startsWith("/api/") && !["/api/login", "/api/signup"].includes(path)) {
     showAuth(); // session expired or logged out: back to the login screen
     throw new Error("Please log in.");
   }
@@ -186,6 +186,8 @@ function showAuth() {
   $("#app-view").hidden = true;
   $("#who").hidden = true;
   $("#auth-view").hidden = false;
+  showPane("login");
+  setMode("login"); // always come back to the "Log in" tab
 }
 
 function showApp(user) {
@@ -195,15 +197,41 @@ function showApp(user) {
   $("#who-email").textContent = user.email; // textContent never runs HTML
 }
 
-document.querySelectorAll(".tab").forEach((tab) =>
-  tab.addEventListener("click", () => {
-    mode = tab.dataset.mode;
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-    $("#auth-submit").textContent = mode === "login" ? "Log in" : "Create account";
-    $("#pw-hint").hidden = mode === "login";
-    $("#auth-form").password.autocomplete = mode === "login" ? "current-password" : "new-password";
-    $("#auth-error").textContent = "";
-  }));
+// Which part of the login card is visible: "login", "forgot" or "reset".
+function showPane(name) {
+  ["login", "forgot", "reset"].forEach((p) => ($(`#${p}-pane`).hidden = p !== name));
+  document.querySelectorAll(".auth-error, .auth-ok").forEach((el) => (el.textContent = ""));
+}
+
+// ---------- show / hide password (the eye button) ----------
+
+const EYE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17.9 17.9A10.4 10.4 0 0 1 12 19C5 19 1 12 1 12a18.5 18.5 0 0 1 5.1-5.9M9.9 4.2A9.6 9.6 0 0 1 12 4c7 0 11 7 11 7a18.6 18.6 0 0 1-2.2 3.2M14.1 14.1a3 3 0 1 1-4.2-4.2"/><path d="M1 1l22 22"/></svg>';
+
+document.querySelectorAll(".eye").forEach((btn) => {
+  btn.innerHTML = EYE;
+  btn.addEventListener("click", () => {
+    const input = btn.previousElementSibling;
+    const showing = input.type === "text";
+    input.type = showing ? "password" : "text";
+    btn.innerHTML = showing ? EYE : EYE_OFF;
+    btn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+    btn.setAttribute("aria-pressed", String(!showing));
+  });
+});
+
+// ---------- log in / create account ----------
+
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === m));
+  $("#auth-submit").textContent = m === "login" ? "Log in" : "Create account";
+  $("#pw-hint").hidden = m === "login";
+  $("#to-forgot").hidden = m !== "login";
+  $("#auth-form").password.autocomplete = m === "login" ? "current-password" : "new-password";
+  $("#auth-error").textContent = "";
+}
+document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => setMode(tab.dataset.mode)));
 
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -215,6 +243,45 @@ $("#auth-form").addEventListener("submit", async (e) => {
     await enterApp(user);
   } catch (err) {
     $("#auth-error").textContent = err.message;
+  }
+});
+
+// ---------- forgot password ----------
+
+$("#to-forgot").addEventListener("click", () => {
+  showPane("forgot");
+  $("#forgot-form").email.value = $("#auth-form").email.value; // carry over what they typed
+});
+document.querySelectorAll(".back-to-login").forEach((b) => b.addEventListener("click", () => showPane("login")));
+
+$("#forgot-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api("POST", "/api/password/forgot", { email: e.target.email.value });
+    $("#forgot-msg").textContent = r.message;
+    $("#forgot-error").textContent = "";
+  } catch (err) {
+    $("#forgot-error").textContent = err.message;
+  }
+});
+
+// ---------- reset password (from the emailed link: /?reset=TOKEN) ----------
+
+const resetToken = new URLSearchParams(location.search).get("reset");
+if (resetToken) {
+  // Remove the token from the address bar so it isn't left in browser history.
+  history.replaceState(null, "", location.pathname);
+}
+
+$("#reset-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("POST", "/api/password/reset", { token: resetToken, password: e.target.password.value });
+    e.target.reset();
+    showPane("login");
+    $("#auth-msg").textContent = "Password updated. Log in with your new password.";
+  } catch (err) {
+    $("#reset-error").textContent = err.message;
   }
 });
 
@@ -240,5 +307,11 @@ async function refresh() {
 // show tomorrow's date in Toronto every evening after 7 pm).
 const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
 $("#txn-form").date.value = today.toISOString().slice(0, 10);
-// On page load: already logged in (valid cookie)? Go straight to the app.
-api("GET", "/api/me").then(enterApp).catch(() => showAuth());
+// On page load: opened from a reset email? Show the reset form.
+// Otherwise, already logged in (valid cookie)? Go straight to the app.
+if (resetToken) {
+  showAuth();
+  showPane("reset");
+} else {
+  api("GET", "/api/me").then(enterApp).catch(() => showAuth());
+}

@@ -9,22 +9,40 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/oshiya0404/northfold/internal/auth"
+	"github.com/oshiya0404/northfold/internal/mail"
 	"github.com/oshiya0404/northfold/internal/rules"
 	"github.com/oshiya0404/northfold/internal/store"
 	"github.com/oshiya0404/northfold/web"
 )
 
+// Config holds settings that differ between your laptop and production.
+type Config struct {
+	SecureCookies bool        // true in production (HTTPS)
+	BaseURL       string      // e.g. https://northfold.app, used in emailed links
+	Mailer        mail.Mailer // how emails are sent
+}
+
 type Server struct {
 	db            *store.DB
 	now           func() time.Time // swappable so tests can pick "today"
-	secureCookies bool             // true in production (HTTPS)
+	secureCookies bool
+	baseURL       string
+	mailer        mail.Mailer
 }
 
-func New(db *store.DB, secureCookies bool) *Server {
-	return &Server{db: db, now: time.Now, secureCookies: secureCookies}
+func New(db *store.DB, cfg Config) *Server {
+	if cfg.Mailer == nil {
+		cfg.Mailer = mail.LogMailer{}
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = "http://localhost:8080"
+	}
+	return &Server{db: db, now: time.Now, secureCookies: cfg.SecureCookies,
+		baseURL: strings.TrimRight(cfg.BaseURL, "/"), mailer: cfg.Mailer}
 }
 
 // Routes uses Go's built-in router: "METHOD /path/{param}".
@@ -36,6 +54,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/signup", s.signup)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("POST /api/password/forgot", s.forgotPassword)
+	mux.HandleFunc("POST /api/password/reset", s.resetPassword)
 
 	// Private: s.private(...) rejects anyone who isn't logged in (401).
 	mux.HandleFunc("GET /api/me", s.private(s.me))
@@ -214,6 +234,82 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	auth.ClearCookie(w, s.secureCookies)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------- forgot / reset password ----------
+
+const (
+	resetTTL      = 30 * time.Minute // reset links work for 30 minutes
+	resetCooldown = time.Minute      // at most one reset email per minute per account
+)
+
+func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Email string `json:"email"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	// Always the same answer, whether or not the email has an account, so
+	// this form can't be used to discover who uses Northfold.
+	writeJSON(w, http.StatusOK, map[string]string{
+		"message": "If an account exists for that email, we've sent a reset link. It works for 30 minutes.",
+	})
+
+	u, _, err := s.db.UserByEmail(in.Email)
+	if err != nil {
+		return // unknown email: quietly do nothing
+	}
+	now := s.now()
+	if recent, err := s.db.RecentResetExists(u.ID, now.Add(-resetCooldown)); err != nil || recent {
+		return
+	}
+	token, hash, err := auth.NewToken()
+	if err != nil {
+		log.Printf("reset token: %v", err)
+		return
+	}
+	if err := s.db.CreatePasswordReset(u.ID, hash, now, resetTTL); err != nil {
+		log.Printf("saving reset: %v", err)
+		return
+	}
+	link := s.baseURL + "/?reset=" + token
+	body := "Hi,\n\nSomeone (hopefully you) asked to reset your Northfold password.\n" +
+		"Open this link within 30 minutes to choose a new one:\n\n" + link + "\n\n" +
+		"If you didn't ask for this, you can ignore this email. Your password won't change.\n"
+	// Send in the background (a goroutine) so the response takes the same
+	// time either way; a slow email server would otherwise give it away.
+	go func() {
+		if err := s.mailer.Send(u.Email, "Reset your Northfold password", body); err != nil {
+			log.Printf("sending reset email: %v", err)
+		}
+	}()
+}
+
+func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := readJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	err = s.db.ResetPassword(auth.HashToken(in.Token), hash, s.now())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusBadRequest, errors.New("this reset link is invalid or has expired; request a new one"))
+	case err != nil:
+		serverErr(w, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request, u store.User) {

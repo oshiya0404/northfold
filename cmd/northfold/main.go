@@ -12,6 +12,7 @@ import (
 
 	"github.com/oshiya0404/northfold/internal/api"
 	"github.com/oshiya0404/northfold/internal/db"
+	"github.com/oshiya0404/northfold/internal/mail"
 	"github.com/oshiya0404/northfold/internal/store"
 )
 
@@ -40,9 +41,27 @@ func main() {
 	// NORTHFOLD_SECURE_COOKIES=true when deployed behind HTTPS.
 	secure := os.Getenv("NORTHFOLD_SECURE_COOKIES") == "true"
 
+	// Email: with SMTP_HOST set, reset links are really emailed. Without it
+	// (local development) they're printed in this terminal instead.
+	var mailer mail.Mailer = mail.LogMailer{}
+	if host := os.Getenv("SMTP_HOST"); host != "" {
+		mailer = mail.SMTP{
+			Host:     host,
+			Port:     getenv("SMTP_PORT", "587"),
+			Username: os.Getenv("SMTP_USERNAME"),
+			Password: os.Getenv("SMTP_PASSWORD"),
+			From:     getenv("SMTP_FROM", os.Getenv("SMTP_USERNAME")),
+		}
+	}
+
 	addr := ":" + getenv("PORT", "8080")
+	srv := api.New(st, api.Config{
+		SecureCookies: secure,
+		BaseURL:       getenv("NORTHFOLD_BASE_URL", "http://localhost"+addr),
+		Mailer:        mailer,
+	})
 	log.Printf("Northfold running on http://localhost%s (database: %s)", addr, dbPath)
-	log.Fatal(http.ListenAndServe(addr, api.New(st, secure).Routes()))
+	log.Fatal(http.ListenAndServe(addr, srv.Routes()))
 }
 
 func getenv(key, fallback string) string {

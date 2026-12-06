@@ -18,17 +18,57 @@
   <!-- Shown when logged out -->
   <section id="auth-view" class="auth" hidden>
     <div class="panel auth-card">
-      <div class="tabs">
-        <button type="button" data-mode="login" class="tab active">Log in</button>
-        <button type="button" data-mode="signup" class="tab">Create account</button>
+      <!-- Log in / create account -->
+      <div id="login-pane">
+        <div class="tabs">
+          <button type="button" data-mode="login" class="tab active">Log in</button>
+          <button type="button" data-mode="signup" class="tab">Create account</button>
+        </div>
+        <form id="auth-form">
+          <label>Email <input name="email" type="email" autocomplete="email" required></label>
+          <label>Password
+            <span class="pw">
+              <input name="password" type="password" autocomplete="current-password" minlength="8" required>
+              <button type="button" class="eye" aria-label="Show password" aria-pressed="false"></button>
+            </span>
+          </label>
+          <p class="hint" id="pw-hint" hidden>At least 8 characters.</p>
+          <button id="auth-submit">Log in</button>
+          <button type="button" id="to-forgot" class="linkish">Forgot password?</button>
+          <p id="auth-msg" class="auth-ok" role="status"></p>
+          <p id="auth-error" class="auth-error" role="alert"></p>
+        </form>
       </div>
-      <form id="auth-form">
-        <label>Email <input name="email" type="email" autocomplete="email" required></label>
-        <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
-        <p class="hint" id="pw-hint" hidden>At least 8 characters.</p>
-        <button id="auth-submit">Log in</button>
-        <p id="auth-error" class="auth-error" role="alert"></p>
-      </form>
+
+      <!-- Forgot password: ask for email -->
+      <div id="forgot-pane" hidden>
+        <h2>Reset your password</h2>
+        <p class="hint">Enter your email and we'll send you a link to choose a new password.</p>
+        <form id="forgot-form">
+          <label>Email <input name="email" type="email" autocomplete="email" required></label>
+          <button>Send reset link</button>
+          <button type="button" class="linkish back-to-login">Back to log in</button>
+          <p id="forgot-msg" class="auth-ok" role="status"></p>
+          <p id="forgot-error" class="auth-error" role="alert"></p>
+        </form>
+      </div>
+
+      <!-- Reset password: opened from the emailed link -->
+      <div id="reset-pane" hidden>
+        <h2>Choose a new password</h2>
+        <form id="reset-form">
+          <label>New password
+            <span class="pw">
+              <input name="password" type="password" autocomplete="new-password" minlength="8" required>
+              <button type="button" class="eye" aria-label="Show password" aria-pressed="false"></button>
+            </span>
+          </label>
+          <p class="hint">At least 8 characters. You'll be logged out everywhere else.</p>
+          <button>Save new password</button>
+          <button type="button" class="linkish back-to-login">Back to log in</button>
+          <p id="reset-error" class="auth-error" role="alert"></p>
+        </form>
+      </div>
     </div>
   </section>
 

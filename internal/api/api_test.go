@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func newTestServer(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	srv := New(store.NewDB(conn), false)
+	srv := New(store.NewDB(conn), Config{Mailer: testMailer})
 	srv.now = func() time.Time { return time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC) }
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(ts.Close)
@@ -65,6 +66,38 @@ func (b *browser) signup(email string) {
 		b.t.Fatalf("signup %s = %d", email, code)
 	}
 }
+
+// fakeMailer records emails instead of sending them.
+type fakeMailer struct {
+	mu   sync.Mutex
+	sent []sentMail
+}
+type sentMail struct{ to, subject, body string }
+
+func (f *fakeMailer) Send(to, subject, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, sentMail{to, subject, body})
+	return nil
+}
+
+// waitFor waits up to 2s for n emails (they're sent in the background).
+func (f *fakeMailer) waitFor(t *testing.T, n int) []sentMail {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		f.mu.Lock()
+		got := append([]sentMail(nil), f.sent...)
+		f.mu.Unlock()
+		if len(got) >= n {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected %d emails", n)
+	return nil
+}
+
+var testMailer = &fakeMailer{}
 
 func itoa(i int) string { b, _ := json.Marshal(i); return string(b) }
 
@@ -216,5 +249,78 @@ func TestBadInputIsRejected(t *testing.T) {
 		if code := b.call(c.method, c.path, c.body, nil); code != http.StatusBadRequest {
 			t.Errorf("%s %s %s -> %d, want 400", c.method, c.path, c.body, code)
 		}
+	}
+}
+
+func TestForgotAndResetPassword(t *testing.T) {
+	mailer := &fakeMailer{}
+	conn, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	srv := New(store.NewDB(conn), Config{Mailer: mailer, BaseURL: "https://northfold.test"})
+	ts := httptest.NewServer(srv.Routes())
+	defer ts.Close()
+
+	oldBrowser := newBrowser(t, ts)
+	oldBrowser.signup("oshiya@example.com") // logged in on an "old" device
+
+	// Unknown and known emails get the exact same answer.
+	b := newBrowser(t, ts)
+	var unknown, known map[string]string
+	b.call("POST", "/api/password/forgot", `{"email":"ghost@example.com"}`, &unknown)
+	b.call("POST", "/api/password/forgot", `{"email":"Oshiya@Example.com"}`, &known)
+	if unknown["message"] == "" || unknown["message"] != known["message"] {
+		t.Fatalf("answers differ: %v vs %v", unknown, known)
+	}
+
+	// Exactly one email, to the real account, containing a link.
+	mails := mailer.waitFor(t, 1)
+	if len(mails) != 1 || mails[0].to != "oshiya@example.com" {
+		t.Fatalf("emails sent: %+v", mails)
+	}
+	i := strings.Index(mails[0].body, "https://northfold.test/?reset=")
+	if i < 0 {
+		t.Fatalf("no reset link in: %s", mails[0].body)
+	}
+	token := strings.Fields(mails[0].body[i+len("https://northfold.test/?reset="):])[0]
+
+	// Asking again within a minute doesn't send another email.
+	b.call("POST", "/api/password/forgot", `{"email":"oshiya@example.com"}`, nil)
+	time.Sleep(50 * time.Millisecond)
+	if len(mailer.waitFor(t, 1)) != 1 {
+		t.Fatal("second reset email sent inside the cooldown")
+	}
+
+	// Too-short new password is refused; the link still works afterwards.
+	if code := b.call("POST", "/api/password/reset", `{"token":"`+token+`","password":"short"}`, nil); code != http.StatusBadRequest {
+		t.Fatalf("short password = %d", code)
+	}
+	if code := b.call("POST", "/api/password/reset", `{"token":"`+token+`","password":"brand new pass"}`, nil); code != http.StatusNoContent {
+		t.Fatalf("reset = %d", code)
+	}
+
+	// The link only works once, the old device is logged out,
+	// the old password fails and the new one works.
+	if code := b.call("POST", "/api/password/reset", `{"token":"`+token+`","password":"another pass1"}`, nil); code != http.StatusBadRequest {
+		t.Fatalf("reusing link = %d, want 400", code)
+	}
+	if code := oldBrowser.call("GET", "/api/me", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("old session still works after reset: %d", code)
+	}
+	if code := b.call("POST", "/api/login", `{"email":"oshiya@example.com","password":"correct horse"}`, nil); code != http.StatusUnauthorized {
+		t.Fatalf("old password still works: %d", code)
+	}
+	if code := b.call("POST", "/api/login", `{"email":"oshiya@example.com","password":"brand new pass"}`, nil); code != http.StatusOK {
+		t.Fatalf("new password login = %d", code)
+	}
+}
+
+func TestResetWithMadeUpTokenFails(t *testing.T) {
+	ts := newTestServer(t)
+	b := newBrowser(t, ts)
+	if code := b.call("POST", "/api/password/reset", `{"token":"made-up","password":"brand new pass"}`, nil); code != http.StatusBadRequest {
+		t.Fatalf("made-up token = %d, want 400", code)
 	}
 }
