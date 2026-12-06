@@ -13,7 +13,9 @@ var ErrWatchlistFull = errors.New("your watchlist is full (20 stocks); remove on
 
 // Watchlist returns the user's symbols, oldest first.
 func (s *DB) Watchlist(userID int) ([]string, error) {
-	rows, err := s.db.Query(`SELECT symbol FROM watchlist WHERE user_id = ? ORDER BY added_at, symbol`, userID)
+	// rowid is SQLite's insertion counter: it keeps the order right when two
+	// stocks are added within the same second (same added_at).
+	rows, err := s.db.Query(`SELECT symbol FROM watchlist WHERE user_id = ? ORDER BY added_at, rowid`, userID)
 	if err != nil {
 		return nil, err
 	}

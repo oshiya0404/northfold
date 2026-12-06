@@ -87,6 +87,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/market/bars/{symbol}", s.private(s.bars))
 	mux.HandleFunc("GET /api/market/search", s.private(s.search))
 	mux.HandleFunc("GET /api/market/stream", s.private(s.stream))
+	mux.HandleFunc("GET /api/watchlist", s.private(s.getWatchlist))
+	mux.HandleFunc("PUT /api/watchlist/{symbol}", s.private(s.addWatch))
+	mux.HandleFunc("DELETE /api/watchlist/{symbol}", s.private(s.removeWatch))
 
 	mux.Handle("GET /", http.FileServerFS(web.Files)) // the web page (View)
 	return jsonOnly(mux)
