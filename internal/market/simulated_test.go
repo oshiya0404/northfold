@@ -43,7 +43,7 @@ func TestBarsAreValidCandles(t *testing.T) {
 	s := newSim()
 	want := map[Range]int{Day: 288, Week: 336, Month: 372, Year: 366}
 	for r, n := range want {
-		bars, err := s.Bars(context.Background(), "SHOP.TO", r)
+		bars, err := s.Bars(context.Background(), "SHOP", r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,8 +84,8 @@ func TestUnknownSymbolAndBadRange(t *testing.T) {
 func TestSearchRanksExactTickerFirst(t *testing.T) {
 	s := newSim()
 	got, _ := s.Search(context.Background(), "td")
-	if len(got) == 0 || got[0].Symbol != "TD.TO" {
-		t.Fatalf("searching 'td' should put TD.TO first, got %+v", got)
+	if len(got) == 0 || got[0].Symbol != "TD" {
+		t.Fatalf("searching 'td' should put TD first, got %+v", got)
 	}
 	got, _ = s.Search(context.Background(), "bank")
 	if len(got) != 2 {

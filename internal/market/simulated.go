@@ -26,7 +26,10 @@ type simAsset struct {
 	base float64 // typical price in dollars
 }
 
-// A mix of US and Canadian stocks and ETFs (SPY/QQQ/DIA/XIU track the big indexes).
+// Big US names, Canadian companies through their US listings, and ETFs
+// that track the major indexes (SPY = S&P 500, QQQ = NASDAQ-100, DIA = Dow,
+// EWC = Canadian market). Same symbols as live mode, so nothing changes
+// when real keys are added.
 var simAssets = []simAsset{
 	{Asset{"AAPL", "Apple Inc.", "NASDAQ"}, 230},
 	{Asset{"MSFT", "Microsoft Corporation", "NASDAQ"}, 440},
@@ -37,12 +40,12 @@ var simAssets = []simAsset{
 	{Asset{"SPY", "SPDR S&P 500 ETF (tracks the S&P 500)", "NYSE Arca"}, 590},
 	{Asset{"QQQ", "Invesco QQQ (tracks the NASDAQ-100)", "NASDAQ"}, 510},
 	{Asset{"DIA", "SPDR Dow Jones ETF (tracks the Dow)", "NYSE Arca"}, 430},
-	{Asset{"XIU.TO", "iShares S&P/TSX 60 ETF (tracks the TSX 60)", "TSX"}, 38},
-	{Asset{"XEQT.TO", "iShares Core Equity ETF Portfolio", "TSX"}, 33},
-	{Asset{"SHOP.TO", "Shopify Inc.", "TSX"}, 150},
-	{Asset{"RY.TO", "Royal Bank of Canada", "TSX"}, 170},
-	{Asset{"TD.TO", "Toronto-Dominion Bank", "TSX"}, 85},
-	{Asset{"ENB.TO", "Enbridge Inc.", "TSX"}, 60},
+	{Asset{"EWC", "iShares MSCI Canada ETF (tracks Canadian stocks)", "NYSE Arca"}, 42},
+	{Asset{"SHOP", "Shopify Inc.", "NASDAQ"}, 110},
+	{Asset{"RY", "Royal Bank of Canada", "NYSE"}, 125},
+	{Asset{"TD", "Toronto-Dominion Bank", "NYSE"}, 60},
+	{Asset{"ENB", "Enbridge Inc.", "NYSE"}, 43},
+	{Asset{"CNI", "Canadian National Railway", "NYSE"}, 105},
 }
 
 func findSim(symbol string) (simAsset, bool) {
