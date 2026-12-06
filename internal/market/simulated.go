@@ -69,18 +69,29 @@ func unit(symbol string, n int64) float64 {
 	return float64(h.Sum64()%2_000_001)/1_000_000 - 1
 }
 
-// priceAt is the simulated price (in dollars) at time t: slow waves (trends
-// over weeks and days) plus small minute-to-minute noise, around a base price.
+// Octaves of the random walk, in minutes: 1 min, 4 min, 16 min ... ~6 months.
+// Each one adds random bumps at its own time scale.
+var octaves = []int64{1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144}
+
+// priceAt is the simulated price (in dollars) at time t.
+//
+// Real prices look like a "random walk": jagged at every zoom level, with
+// no repeating pattern. We fake one without storing any history: for each
+// octave we pick a repeatable random number at evenly spaced points and
+// draw straight lines between them, then add all octaves together. Bigger
+// time scales get bigger bumps (by the square root of the scale, which is
+// how real random walks grow). Same symbol + same minute = same price.
 func priceAt(a simAsset, t time.Time) float64 {
 	min := t.Unix() / 60
-	x := float64(min)
-	p1 := unit(a.Symbol, -1) * math.Pi // each symbol gets its own phase
-	p2 := unit(a.Symbol, -2) * math.Pi
-	trend := 0.10*math.Sin(2*math.Pi*x/(60*24*90)+p1) + // ~3-month cycle
-		0.025*math.Sin(2*math.Pi*x/(60*24*6)+p2) + //       ~weekly cycle
-		0.006*math.Sin(2*math.Pi*x/(60*7)+p1) //            intraday wiggles
-	noise := 0.0015 * unit(a.Symbol, min)
-	return a.base * (1 + trend + noise)
+	vol := 0.7 + 0.35*(unit(a.Symbol, -3)+1) // each stock is calmer or wilder
+	sum := 0.0
+	for k, size := range octaves {
+		i, frac := min/size, float64(min%size)/float64(size)
+		key := a.Symbol + string(rune('a'+k))
+		left, right := unit(key, i), unit(key, i+1)
+		sum += (left + (right-left)*frac) * 0.0004 * math.Sqrt(float64(size))
+	}
+	return a.base * math.Exp(vol*sum)
 }
 
 func toCents(dollars float64) Cents { return Cents(math.Round(dollars * 100)) }
@@ -135,7 +146,9 @@ func (s *Simulated) Bars(ctx context.Context, symbol string, r Range) ([]Bar, er
 		}
 		b.Close = toCents(priceAt(a, t.Add(size)))
 		b.High, b.Low = max(b.High, b.Open, b.Close), min(b.Low, b.Open, b.Close)
-		b.Volume = 10_000 + int64((unit(a.Symbol, t.Unix())+1)*50_000)
+		// Busier bars when the price moves more, like real trading.
+		move := math.Abs(float64(b.High-b.Low)) / float64(b.Open) * 1000
+		b.Volume = int64((20_000 + (unit(a.Symbol, t.Unix())+1)*30_000) * (1 + move))
 		bars = append(bars, b)
 	}
 	return bars, nil
