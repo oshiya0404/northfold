@@ -16,6 +16,7 @@ import (
 	"github.com/oshiya0404/northfold/internal/auth"
 	"github.com/oshiya0404/northfold/internal/mail"
 	"github.com/oshiya0404/northfold/internal/market"
+	"github.com/oshiya0404/northfold/internal/ratelimit"
 	"github.com/oshiya0404/northfold/internal/rules"
 	"github.com/oshiya0404/northfold/internal/store"
 	"github.com/oshiya0404/northfold/internal/trading"
@@ -38,6 +39,12 @@ type Server struct {
 	mailer        mail.Mailer
 	market        market.Provider
 	hub           *market.Hub
+	limits        limits
+}
+
+// limits slow down password guessing and form spam (see ratelimit.go).
+type limits struct {
+	loginEmail, loginIP, signupIP, forgotIP, resetIP *ratelimit.Limiter
 }
 
 func New(db *store.DB, cfg Config) *Server {
@@ -50,9 +57,11 @@ func New(db *store.DB, cfg Config) *Server {
 	if cfg.Market == nil {
 		cfg.Market = market.New("", "") // simulator
 	}
-	return &Server{db: db, now: time.Now, secureCookies: cfg.SecureCookies,
+	s := &Server{db: db, now: time.Now, secureCookies: cfg.SecureCookies,
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"), mailer: cfg.Mailer,
 		market: cfg.Market, hub: market.NewHub(cfg.Market)}
+	s.limits = newLimits(func() time.Time { return s.now() })
+	return s
 }
 
 // StartMarket runs the live price loop, the limit-order matcher and the
@@ -205,6 +214,10 @@ func (s *Server) startSession(w http.ResponseWriter, u store.User) error {
 }
 
 func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
+	if ok, wait := s.limits.signupIP.Take(clientIP(r)); !ok {
+		tooMany(w, wait)
+		return
+	}
 	var c credentials
 	if err := readJSON(w, r, &c); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -240,6 +253,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// Two limits: per account (stops guessing one person's password) and
+	// per IP address (stops one attacker trying many accounts). Every
+	// attempt counts; a successful login clears the account's count.
+	emailKey := strings.ToLower(strings.TrimSpace(c.Email)) // "A@x.com " and "a@x.com" share one count
+	okEmail, waitEmail := s.limits.loginEmail.Take(emailKey)
+	okIP, waitIP := s.limits.loginIP.Take(clientIP(r))
+	if !okEmail || !okIP {
+		tooMany(w, max(waitEmail, waitIP))
+		return
+	}
 	u, hash, err := s.db.UserByEmail(c.Email)
 	if errors.Is(err, store.ErrNotFound) {
 		// Still do a full password check so "no such email" takes as long as
@@ -258,6 +281,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, auth.ErrWrongPassword)
 		return
 	}
+	s.limits.loginEmail.Reset(emailKey)
 	if err := s.startSession(w, u); err != nil {
 		serverErr(w, err)
 		return
@@ -281,6 +305,10 @@ const (
 )
 
 func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
+	if ok, wait := s.limits.forgotIP.Take(clientIP(r)); !ok {
+		tooMany(w, wait)
+		return
+	}
 	var in struct {
 		Email string `json:"email"`
 	}
@@ -325,6 +353,10 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
+	if ok, wait := s.limits.resetIP.Take(clientIP(r)); !ok {
+		tooMany(w, wait)
+		return
+	}
 	var in struct {
 		Token    string `json:"token"`
 		Password string `json:"password"`

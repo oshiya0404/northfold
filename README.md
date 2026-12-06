@@ -84,6 +84,7 @@ web/                  VIEW: HTML, CSS and JS, embedded into the Go binary
   - the error messages are identical;
   - unknown emails still do a full hash check, so timing matches;
   - reset emails are sent in the background.
+- **Rate limiting:** 5 login attempts per account and 50 per IP address every 15 minutes, plus limits on sign-ups and reset emails. Blocked requests get `429 Too Many Requests` with a `Retry-After` header. Locked accounts look the same whether or not the email exists, and a spoofed `X-Forwarded-For` header can't dodge the limit.
 - **Password reset links** are single-use and expire after 30 minutes. Using one invalidates every other reset link and logs out every device. There's at most one reset email per minute per account.
 - **CSRF** is blocked by `SameSite` cookies plus requiring `Content-Type: application/json` on every write.
 - **XSS:** user text is escaped before being put on the page.
@@ -141,5 +142,5 @@ Secrets like `SMTP_PASSWORD` and the Alpaca keys belong in environment variables
 - Prices are in **USD**, from US listings. Whole shares only, and no short selling.
 - Market orders fill at the latest price even outside market hours; limit orders wait for fresh prices.
 - No company fundamentals (P/E, market cap) or news yet.
-- **Not yet built:** login rate limiting and two-factor authentication.
+- **Not yet built:** two-factor authentication. Rate limits are kept in memory, so they reset on restart and would need a shared store (like Redis) with more than one server.
 - **Next:** AI-assisted insights on your portfolio, and fundamentals and news on stock pages.
