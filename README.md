@@ -1,6 +1,8 @@
 # Northfold
 
-**Your TFSA, FHSA and RRSP room across every bank, in one place, with a warning *before* a deposit puts you over the limit.**
+**Your TFSA, FHSA and RRSP room across every bank, in one place, plus live markets and paper trading with $100,000 of practice money.**
+
+![Stock page with chart and buy ticket](docs/stock.png)
 
 ![Dashboard](docs/dashboard.png)
 
@@ -23,15 +25,42 @@ Northfold combines deposits from every institution and applies the CRA rules its
 
 ![Check and suggest](docs/check-and-suggest.png)
 
+### Markets
+
+- **Live prices** streamed to the browser (Server-Sent Events), with green/red flashes when a price moves.
+- **Index tiles:** S&P 500, NASDAQ-100, Dow and the Canadian market (through ETFs that track them).
+- **Search** any stock by name or ticker, and keep a **watchlist** of up to 20.
+- **Stock pages** with a hand-drawn SVG chart (1D / 1W / 1M / 1Y): price and date axes, volume bars, a previous-close line, and a hover crosshair. Open, high, low and volume underneath.
+- **Canadian companies** trade through their US listings (e.g. `RY`, `TD`, `SHOP`, `CNI`). Typing a TSX ticker like `RY.TO` points you to the US one.
+
+![Markets](docs/markets.png)
+
+### Paper trading
+
+- **$100,000 of practice money** per user, with real prices.
+- **Market orders** fill right away at the live price. The server sets the price; the browser never can.
+- **Limit orders** ("buy only at $90 or less") wait until the price gets there. A background **matcher** fills them, oldest first, and ignores stale prices when the market is closed.
+- **No double-spending:** a waiting buy sets its cash aside, and a waiting sell sets its shares aside. Every fill moves cash, shares and the order record in **one database transaction**.
+- **Two-step confirm** (review, then confirm), like real trading apps.
+- **Portfolio page:**
+  - total value, all-time gain and today's change;
+  - a value chart (1D to ALL), saved every 15 minutes;
+  - holdings with average cost, live value, gain, today's change and weight;
+  - an **activity** list where waiting orders can be cancelled.
+
+![Portfolio](docs/portfolio.png)
+
 ## How it's built
 
 ```
 cmd/northfold/        main.go: starts the server, reads settings from environment variables
 internal/rules/       the CRA math (pure functions, no web or database code)
 internal/db/          opens SQLite, runs numbered migrations (migrations/001_init.sql, ...)
-internal/store/       MODEL: users, sessions, password resets, accounts, transactions (SQL)
+internal/store/       MODEL: users, sessions, resets, accounts, transactions, watchlist, orders, holdings
 internal/auth/        password hashing, session tokens, cookies
 internal/mail/        sends email (SMTP), or prints it locally
+internal/market/      market data: a Provider interface, live (Alpaca) and simulated sources, the price hub
+internal/trading/     the background matcher that fills limit orders
 internal/api/         CONTROLLER: REST endpoints, login middleware, JSON in and out
 web/                  VIEW: HTML, CSS and JS, embedded into the Go binary
 ```
@@ -40,7 +69,10 @@ web/                  VIEW: HTML, CSS and JS, embedded into the Go binary
 - **Database migrations** are numbered SQL files embedded in the binary. Each runs once, inside a transaction, and is logged in `schema_migrations`.
 - **Money is stored in integer cents**, never floats.
 - **The CRA rules are pure functions** with their own unit tests.
-- **CI** runs `gofmt`, `go vet` and `go test -race` on every push.
+- **Market data sits behind a `Provider` interface.** With API keys it uses live data; without them it uses a simulator (a seeded random walk), so the app and tests run offline. A decorator adds the Canadian-ticker rules to either source.
+- **One shared price hub** fetches each symbol once and fans quotes out to every viewer, the matcher and the snapshot job. A per-minute call budget keeps it inside the free data plan.
+- **Background jobs** (price hub, order matcher, portfolio snapshots) are goroutines that stop cleanly when the server shuts down.
+- **CI** runs `gofmt`, `go vet` and `go test -race` on every push. Tests use fake price sources, so trading numbers are checked exactly.
 
 ## Security
 
@@ -55,7 +87,8 @@ web/                  VIEW: HTML, CSS and JS, embedded into the Go binary
 - **Password reset links** are single-use and expire after 30 minutes. Using one invalidates every other reset link and logs out every device. There's at most one reset email per minute per account.
 - **CSRF** is blocked by `SameSite` cookies plus requiring `Content-Type: application/json` on every write.
 - **XSS:** user text is escaped before being put on the page.
-- **Request bodies** are capped at 1 MB, and unknown JSON fields are rejected.
+- **Request bodies** are capped at 1 MB, and unknown JSON fields are rejected (so a request can't sneak in its own price).
+- **Trading checks run in the database:** "subtract the cost only if cash ≥ cost" is one SQL statement, so two orders at the same moment can't spend the same money.
 - **Internal errors** are logged on the server. Users only see a generic message.
 
 | Endpoint | Purpose |
@@ -69,6 +102,13 @@ web/                  VIEW: HTML, CSS and JS, embedded into the Go binary
 | `GET /api/summary?year=` | Room in each account type |
 | `POST /api/check` | What happens if I deposit this? |
 | `GET /api/suggest?incomeCents=&firstHome=` | Where should my next dollar go? |
+| `GET /api/market/quote/{symbol}`, `/api/market/bars/{symbol}?range=` | Price and chart data |
+| `GET /api/market/search?q=` | Find a stock |
+| `GET /api/market/stream?symbols=` | Live prices (Server-Sent Events) |
+| `GET /api/watchlist`, `PUT/DELETE /api/watchlist/{symbol}` | Watchlist |
+| `GET/POST /api/orders`, `DELETE /api/orders/{id}` | Place, list and cancel orders |
+| `GET /api/portfolio` | Holdings with live profit and loss |
+| `GET /api/portfolio/history?range=` | Account value over time |
 
 All endpoints except signup, login, logout and password reset require a login.
 
@@ -88,13 +128,18 @@ Data is saved in `data/northfold.db` (SQLite), which is excluded from Git.
 | `NORTHFOLD_BASE_URL` | `http://localhost:8080` | Used to build links in emails |
 | `NORTHFOLD_SECURE_COOKIES` | `false` | Set to `true` when served over HTTPS |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | not set | Send real emails. If unset, reset links are printed in the terminal |
+| `ALPACA_KEY_ID`, `ALPACA_SECRET_KEY` | not set | Live market data (free Alpaca account). If unset, prices are simulated |
 
-Secrets like `SMTP_PASSWORD` belong in environment variables, never in the code or the repository.
+Secrets like `SMTP_PASSWORD` and the Alpaca keys belong in environment variables, never in the code or the repository.
 
 ## Limitations and next steps
 
 - It assumes Canadian residency since age 18, and that moves between TFSAs were direct transfers.
 - The RRSP room comes from your NOA rather than being rebuilt from your income history.
 - The next-dollar ranking is a rule of thumb, not financial advice.
+- **Paper trading only.** Real trading needs a licensed broker, identity checks and custody of client money.
+- Prices are in **USD**, from US listings. Whole shares only, and no short selling.
+- Market orders fill at the latest price even outside market hours; limit orders wait for fresh prices.
+- No company fundamentals (P/E, market cap) or news yet.
 - **Not yet built:** login rate limiting and two-factor authentication.
-- **Next:** live market data, watchlists, paper trading and a portfolio view.
+- **Next:** AI-assisted insights on your portfolio, and fundamentals and news on stock pages.
