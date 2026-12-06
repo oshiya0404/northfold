@@ -186,6 +186,21 @@
         </table>
         <p id="pf-empty" class="hint">You have $100,000 of practice money. Open a stock in Markets and press Buy.</p>
       </section>
+      <section class="panel">
+        <div class="activity-head">
+          <h2>Activity</h2>
+          <div class="ranges" role="group" aria-label="Filter orders">
+            <button type="button" data-filter="all" class="range active">All</button>
+            <button type="button" data-filter="open" class="range">Waiting</button>
+            <button type="button" data-filter="filled" class="range">Filled</button>
+          </div>
+        </div>
+        <table id="activity-table" class="quotes activity" hidden>
+          <thead><tr><th>When</th><th>Order</th><th>Type</th><th>Status</th><th class="num">Price</th><th class="num">Total</th><th></th></tr></thead>
+          <tbody id="activity"></tbody>
+        </table>
+        <p id="activity-empty" class="hint">No orders yet.</p>
+      </section>
       <p id="pf-error" class="auth-error" role="alert"></p>
     </div>
 

@@ -829,12 +829,76 @@ async function loadHistory() {
   }
 }
 
+// ---------- activity: every order, with Cancel for waiting ones ----------
+
+let orders = [];
+let filter = "all";
+
+document.querySelectorAll("[data-filter]").forEach((b) => b.addEventListener("click", () => {
+  filter = b.dataset.filter;
+  document.querySelectorAll("[data-filter]").forEach((x) => x.classList.toggle("active", x === b));
+  renderActivity();
+}));
+
+const STATUS = { open: "Waiting", filled: "Filled", cancelled: "Cancelled", rejected: "Rejected" };
+const stamp = (t) => new Date(t).toLocaleString("en-CA", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+async function loadActivity() {
+  try {
+    orders = await api("GET", "/api/orders");
+    renderActivity();
+  } catch (err) {
+    $("#pf-error").textContent = err.message;
+  }
+}
+
+function renderActivity() {
+  const shown = orders.filter((o) => filter === "all" || o.status === filter);
+  $("#activity-table").hidden = shown.length === 0;
+  $("#activity-empty").hidden = shown.length > 0;
+  $("#activity-empty").textContent = orders.length ? "No orders match this filter." : "No orders yet.";
+  $("#activity").innerHTML = shown.map((o) => {
+    const price = o.fillPriceCents ?? o.limitPriceCents;
+    return `
+    <tr>
+      <td>${stamp(o.filledAt || o.createdAt)}</td>
+      <td><b class="${o.side === "buy" ? "up" : "down"}">${o.side === "buy" ? "Buy" : "Sell"}</b> ${o.quantity}
+        <b class="open" data-open="${esc(o.symbol)}">${esc(o.symbol)}</b></td>
+      <td>${o.type === "limit" ? `Limit ${money(o.limitPriceCents)}` : "Market"}</td>
+      <td><span class="badge ${o.status}">${STATUS[o.status]}</span></td>
+      <td class="num">${o.status === "filled" ? money(price) : "—"}</td>
+      <td class="num">${o.status === "filled" ? money(price * o.quantity) : o.status === "open" ? `<small>${o.side === "buy" ? "up to" : "at least"} ${money(price * o.quantity)}</small>` : "—"}</td>
+      <td class="num">${o.status === "open" ? `<button class="link" data-cancel="${o.id}">Cancel</button>` : ""}</td>
+    </tr>`;
+  }).join("");
+}
+
+// Cancel a waiting order; any cash set aside for it comes back.
+$("#activity").addEventListener("click", async (e) => {
+  const id = e.target.dataset.cancel;
+  if (id) {
+    e.target.disabled = true;
+    try {
+      orders = await api("DELETE", `/api/orders/${id}`);
+      renderActivity();
+      loadPortfolio(); // buying power changed
+    } catch (err) {
+      $("#pf-error").textContent = err.message;
+      e.target.disabled = false;
+    }
+    return;
+  }
+  const el = e.target.closest("[data-open]");
+  if (el) showView("markets", el.dataset.open);
+});
+
 function openPortfolio() {
   loadPortfolio();
   loadHistory();
+  loadActivity();
   // Refresh every 15 seconds while you're looking: prices keep moving.
   clearInterval(pfTimer);
-  pfTimer = setInterval(loadPortfolio, 15000);
+  pfTimer = setInterval(() => { loadPortfolio(); loadActivity(); }, 15000); // waiting orders may fill
 }
 
 // ---------- start ----------
