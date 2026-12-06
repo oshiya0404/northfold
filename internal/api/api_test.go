@@ -72,6 +72,29 @@ func TestFullFlowTwoBanksOneTFSALimit(t *testing.T) {
 	}
 }
 
+func TestCheckWarnsBeforeOverContributing(t *testing.T) {
+	ts := newTestServer(t)
+	call(t, ts, "PUT", "/api/profile", `{"birthYear":2008,"fhsaOpenedYear":0,"rrspLimitNoaCents":0}`, nil)
+	var a store.Account
+	call(t, ts, "POST", "/api/accounts", `{"institution":"TD","type":"TFSA"}`, &a)
+	call(t, ts, "POST", "/api/transactions", `{"accountId":`+itoa(a.ID)+`,"date":"2026-03-01","kind":"deposit","amountCents":500000}`, nil)
+
+	var res struct {
+		OK     bool  `json:"ok"`
+		Excess int64 `json:"excess"`
+	}
+	call(t, ts, "POST", "/api/check", `{"type":"TFSA","amountCents":500000}`, &res)
+	if res.OK || res.Excess != 300000 {
+		t.Fatalf("depositing $5,000 with $2,000 left should flag $3,000 excess, got %+v", res)
+	}
+
+	var sug []struct{ Account string }
+	call(t, ts, "GET", "/api/suggest?incomeCents=4000000&firstHome=false", "", &sug)
+	if len(sug) != 1 || sug[0].Account != "TFSA" {
+		t.Fatalf("only the TFSA has room, got %+v", sug)
+	}
+}
+
 func TestBadInputIsRejected(t *testing.T) {
 	ts := newTestServer(t)
 	cases := []struct{ method, path, body string }{

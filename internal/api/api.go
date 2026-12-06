@@ -33,6 +33,8 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/transactions", s.addTransaction)
 	mux.HandleFunc("DELETE /api/transactions/{id}", s.deleteTransaction)
 	mux.HandleFunc("GET /api/summary", s.summary)
+	mux.HandleFunc("POST /api/check", s.check)
+	mux.HandleFunc("GET /api/suggest", s.suggest)
 	mux.Handle("GET /", http.FileServerFS(web.Files)) // the web page (View)
 	return mux
 }
@@ -174,4 +176,52 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.buildSummary(s.year(r)))
+}
+
+// ---------- "can I deposit this?" and "where should my next dollar go?" ----------
+
+// roomFor returns what's left in one account type this year.
+func roomFor(sum Summary, accountType string) (rules.Cents, bool) {
+	switch accountType {
+	case "TFSA":
+		return sum.TFSA.Room, true
+	case "FHSA":
+		return sum.FHSA.Remaining, true
+	case "RRSP":
+		return sum.RRSP.Remaining, true
+	}
+	return 0, false
+}
+
+func (s *Server) check(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Type   string      `json:"type"`
+		Amount rules.Cents `json:"amountCents"`
+	}
+	if err := readJSON(w, r, &in); err != nil || in.Amount <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("need a type and a positive amountCents"))
+		return
+	}
+	if s.store.Profile().BirthYear == 0 {
+		writeErr(w, http.StatusConflict, errors.New("set up your profile first"))
+		return
+	}
+	room, ok := roomFor(s.buildSummary(s.now().Year()), in.Type)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("type must be TFSA, FHSA or RRSP"))
+		return
+	}
+	writeJSON(w, http.StatusOK, rules.CheckDeposit(in.Type, room, in.Amount))
+}
+
+func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
+	if s.store.Profile().BirthYear == 0 {
+		writeErr(w, http.StatusConflict, errors.New("set up your profile first"))
+		return
+	}
+	q := r.URL.Query()
+	income, _ := strconv.ParseInt(q.Get("incomeCents"), 10, 64)
+	sum := s.buildSummary(s.now().Year())
+	writeJSON(w, http.StatusOK, rules.NextDollar(q.Get("firstHome") == "true", rules.Cents(income),
+		sum.TFSA.Room, sum.FHSA.Remaining, sum.RRSP.Remaining))
 }
