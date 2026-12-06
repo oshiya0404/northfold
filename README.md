@@ -42,6 +42,7 @@ Northfold combines deposits from every institution and applies the CRA rules its
 - **Limit orders** ("buy only at $90 or less") wait until the price gets there. A background **matcher** fills them, oldest first, and ignores stale prices when the market is closed.
 - **No double-spending:** a waiting buy sets its cash aside, and a waiting sell sets its shares aside. Every fill moves cash, shares and the order record in **one database transaction**.
 - **Two-step confirm** (review, then confirm), like real trading apps.
+- **Retries can't double-buy:** each order carries an `Idempotency-Key`. If the connection drops and the app retries, the server replays the first answer instead of placing a second order. That holds even when the copies arrive at the same moment.
 - **Portfolio page:**
   - total value, all-time gain and today's change;
   - a value chart (1D to ALL), saved every 15 minutes;
@@ -107,7 +108,8 @@ web/                  VIEW: HTML, CSS and JS, embedded into the Go binary
 | `GET /api/market/search?q=` | Find a stock |
 | `GET /api/market/stream?symbols=` | Live prices (Server-Sent Events) |
 | `GET /api/watchlist`, `PUT/DELETE /api/watchlist/{symbol}` | Watchlist |
-| `GET/POST /api/orders`, `DELETE /api/orders/{id}` | Place, list and cancel orders |
+| `GET/POST /api/orders`, `DELETE /api/orders/{id}` | Place (with optional `Idempotency-Key` header), list and cancel orders |
+| `GET /api/ledger` | Double-entry statement, account totals, reconciliation result |
 | `GET /api/portfolio` | Holdings with live profit and loss |
 | `GET /api/portfolio/history?range=` | Account value over time |
 

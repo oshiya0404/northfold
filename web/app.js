@@ -7,10 +7,10 @@ const money = (cents) =>
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const toCents = (dollars) => Math.round(parseFloat(dollars || "0") * 100);
 
-async function api(method, path, body) {
+async function api(method, path, body, extraHeaders = {}) {
   const res = await fetch(path, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...extraHeaders },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (res.status === 204) return null;
@@ -688,6 +688,7 @@ function drawChart(bars) {
 let side = "buy";
 let pf = null;          // latest /api/portfolio, for buying power and shares owned
 let reviewing = false;  // first click = review, second click = place the order
+let orderKey = null;    // Idempotency-Key for the order being reviewed
 
 async function loadPortfolioData() {
   try { pf = await api("GET", "/api/portfolio"); } catch { pf = null; }
@@ -696,6 +697,7 @@ async function loadPortfolioData() {
 
 function resetTrade() {
   reviewing = false;
+  orderKey = null; // anything changed: it's a different order now
   $("#trade-review").hidden = true;
   $("#trade-error").textContent = "";
   updateTicket();
@@ -739,6 +741,9 @@ $("#trade-form").addEventListener("submit", async (e) => {
   // Step 1: review. Real apps make you confirm before money moves.
   if (!reviewing) {
     reviewing = true;
+    // One random key per order. If this exact order is sent twice (a retry
+    // after a dropped connection), the server places it only once.
+    orderKey = crypto.randomUUID();
     const what = `${side === "buy" ? "Buy" : "Sell"} ${qty} ${detail}`;
     $("#trade-review").innerHTML = limit
       ? `${what} <b>only if</b> the price ${side === "buy" ? "drops to" : "rises to"} ${money(limitCents)} ${side === "buy" ? "or less" : "or more"}. It waits until then.`
@@ -752,7 +757,7 @@ $("#trade-form").addEventListener("submit", async (e) => {
   const body = { symbol: detail, side, type: f.type.value, quantity: qty };
   if (limit) body.limitPriceCents = limitCents;
   try {
-    const o = await api("POST", "/api/orders", body);
+    const o = await placeWithRetry(body, orderKey);
     $("#trade-msg").textContent = o.status === "filled"
       ? `✓ ${o.side === "buy" ? "Bought" : "Sold"} ${o.quantity} ${o.symbol} at ${money(o.fillPriceCents)}.`
       : `✓ Limit order placed: ${o.side} ${o.quantity} ${o.symbol} at ${money(o.limitPriceCents)}. See Portfolio to cancel it.`;
@@ -766,6 +771,22 @@ $("#trade-form").addEventListener("submit", async (e) => {
   $("#trade-review").hidden = true;
   updateTicket();
 });
+
+// placeWithRetry sends the order, and if the network fails (no answer at
+// all), tries again up to 2 more times with the SAME key. Safe because the
+// server replays the first answer instead of buying twice.
+async function placeWithRetry(body, key) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await api("POST", "/api/orders", body, { "Idempotency-Key": key });
+    } catch (err) {
+      // fetch() throws TypeError when there's no response at all; a normal
+      // error answer (e.g. "not enough cash") is final, so don't retry it.
+      if (!(err instanceof TypeError) || attempt === 3) throw err;
+      await new Promise((r) => setTimeout(r, 500 * attempt));
+    }
+  }
+}
 
 // ---------- portfolio page ----------
 

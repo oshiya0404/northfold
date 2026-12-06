@@ -113,7 +113,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/portfolio", s.private(s.getPortfolio))
 	mux.HandleFunc("GET /api/portfolio/history", s.private(s.portfolioHistory))
 	mux.HandleFunc("GET /api/orders", s.private(s.listOrders))
-	mux.HandleFunc("POST /api/orders", s.private(s.placeOrder))
+	mux.HandleFunc("POST /api/orders", s.private(s.idempotent(s.placeOrder))) // retries can't double-buy
 	mux.HandleFunc("DELETE /api/orders/{id}", s.private(s.cancelOrder))
 	mux.HandleFunc("GET /api/ledger", s.private(s.getLedger))
 
