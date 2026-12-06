@@ -16,6 +16,7 @@
     <nav id="nav" class="nav" hidden>
       <button type="button" data-view="tracker" class="nav-btn active">Room tracker</button>
       <button type="button" data-view="markets" class="nav-btn">Markets</button>
+      <button type="button" data-view="portfolio" class="nav-btn">Portfolio</button>
     </nav>
   </header>
 
@@ -102,9 +103,37 @@
           <button type="button" data-range="1M" class="range">1M</button>
           <button type="button" data-range="1Y" class="range">1Y</button>
         </div>
-        <p id="period" class="period"></p>
-        <div id="chart" class="chart" aria-label="Price chart"></div>
-        <dl id="stats" class="stats"></dl>
+        <div class="stock-grid">
+          <div>
+            <p id="period" class="period"></p>
+            <div id="chart" class="chart" aria-label="Price chart"></div>
+            <dl id="stats" class="stats"></dl>
+          </div>
+
+          <!-- Buy / sell ticket (practice money) -->
+          <aside class="trade" aria-label="Trade">
+            <div class="sides" role="group" aria-label="Buy or sell">
+              <button type="button" data-side="buy" class="side active">Buy</button>
+              <button type="button" data-side="sell" class="side">Sell</button>
+            </div>
+            <form id="trade-form">
+              <label>Order type
+                <select name="type">
+                  <option value="market">Market: right now</option>
+                  <option value="limit">Limit: at my price</option>
+                </select>
+              </label>
+              <label>Shares <input name="quantity" type="number" min="1" max="1000000" step="1" inputmode="numeric" required></label>
+              <label id="limit-row" hidden>Limit price ($) <input name="limit" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+              <p id="trade-est" class="hint"></p>
+              <p id="trade-review" class="review" hidden></p>
+              <button id="trade-submit" class="buy-btn">Review buy</button>
+              <p id="trade-msg" class="auth-ok" role="status"></p>
+              <p id="trade-error" class="auth-error" role="alert"></p>
+              <p class="hint small">Practice money, real prices. Whole shares only.</p>
+            </form>
+          </aside>
+        </div>
       </section>
 
       <div id="market-lists">
@@ -128,6 +157,36 @@
       </section>
       </div>
       <p id="market-error" class="auth-error" role="alert"></p>
+    </div>
+
+    <!-- Portfolio: what you own and how it's doing -->
+    <div id="portfolio-view" hidden>
+      <section class="panel">
+        <p class="hint">Total account value (practice money)</p>
+        <div id="pf-total" class="pf-total">—</div>
+        <p id="pf-gain" class="period"></p>
+        <div class="ranges" role="group" aria-label="Portfolio chart range">
+          <button type="button" data-range="1D" class="range">1D</button>
+          <button type="button" data-range="1W" class="range">1W</button>
+          <button type="button" data-range="1M" class="range active">1M</button>
+          <button type="button" data-range="1Y" class="range">1Y</button>
+          <button type="button" data-range="ALL" class="range">ALL</button>
+        </div>
+        <p id="pf-period" class="period"></p>
+        <div id="pf-chart" class="chart" aria-label="Portfolio value chart"></div>
+        <dl id="pf-cards" class="stats three"></dl>
+      </section>
+
+      <section class="panel">
+        <h2>Holdings</h2>
+        <table id="holdings-table" class="quotes" hidden>
+          <thead><tr><th>Stock</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Price</th>
+            <th class="num">Value</th><th class="num">Gain</th><th class="num">Today</th><th class="num">Weight</th></tr></thead>
+          <tbody id="holdings"></tbody>
+        </table>
+        <p id="pf-empty" class="hint">You have $100,000 of practice money. Open a stock in Markets and press Buy.</p>
+      </section>
+      <p id="pf-error" class="auth-error" role="alert"></p>
     </div>
 
     <!-- Room tracker: everything below -->

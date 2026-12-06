@@ -10,6 +10,7 @@ import (
 
 	"github.com/oshiya0404/northfold/internal/market"
 	"github.com/oshiya0404/northfold/internal/rules"
+	"github.com/oshiya0404/northfold/internal/store"
 )
 
 // fakeMarket: prices we set by hand, so the test knows the exact numbers.
@@ -67,8 +68,9 @@ func TestMarketOrderAndPortfolio(t *testing.T) {
 		t.Fatalf("portfolio = %+v", p)
 	}
 	pos := p.Positions[0]
-	if pos.Gain != 300_00 || pos.GainPct != 15 || pos.DayChange != 100_00 || !pos.PriceIsLive {
-		t.Fatalf("position = %+v (want +$300, +15%%, +$100 today)", pos)
+	// Bought today, so "today" counts from the $200 we paid: also +$300.
+	if pos.Gain != 300_00 || pos.GainPct != 15 || pos.DayChange != 300_00 || !pos.PriceIsLive {
+		t.Fatalf("position = %+v (want +$300, +15%%, +$300 today)", pos)
 	}
 }
 
@@ -178,5 +180,43 @@ func TestPortfolioHistory(t *testing.T) {
 	}
 	if code := b.call("GET", "/api/portfolio/history?range=5Y", "", nil); code != http.StatusBadRequest {
 		t.Fatalf("bad range = %d", code)
+	}
+}
+
+func TestHistoryStartsAtFirstTrade(t *testing.T) {
+	ts, srv := newTestServerWithHandle(t)
+	f := &fakeMarket{price: map[string][2]market.Cents{"TD": {60_00, 60_00}}}
+	srv.market, srv.hub = f, market.NewHub(f)
+	b := newBrowser(t, ts)
+	b.signup("a@example.com")
+
+	var h history
+	b.call("GET", "/api/portfolio/history?range=1D", "", &h)
+	if len(h.Points) != 1 {
+		t.Fatalf("no trades yet: want just the live point, got %+v", h.Points)
+	}
+
+	b.call("POST", "/api/orders", `{"symbol":"TD","side":"buy","type":"market","quantity":100}`, nil)
+	f.set("TD", 61_00, 60_00) // up $1 a share
+	b.call("GET", "/api/portfolio/history?range=1D", "", &h)
+	if len(h.Points) != 2 || h.Points[0].Value != store.StartingCash || h.Change != 100_00 {
+		t.Fatalf("history = %+v, want $100,000 then +$100", h)
+	}
+}
+
+func TestTodaysChangeCountsFromBuyPrice(t *testing.T) {
+	b, prices := newTradingServer(t)
+	prices.set("SPY", 500_00, 490_00) // yesterday closed at $490, now $500
+	b.call("POST", "/api/orders", `{"symbol":"SPY","side":"buy","type":"market","quantity":10}`, nil)
+
+	var p portfolio
+	b.call("GET", "/api/portfolio", "", &p)
+	if p.Positions[0].DayChange != 0 {
+		t.Fatalf("just bought at $500 and it's still $500: today = %v, want $0", p.Positions[0].DayChange)
+	}
+	prices.set("SPY", 503_00, 490_00)
+	b.call("GET", "/api/portfolio", "", &p)
+	if p.Positions[0].DayChange != 30_00 {
+		t.Fatalf("today = %v, want +$30 (10 shares × $3 since buying)", p.Positions[0].DayChange)
 	}
 }

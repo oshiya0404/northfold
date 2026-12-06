@@ -188,7 +188,18 @@ func (s *Server) buildPortfolio(ctx context.Context, userID int, priceOf priceFu
 		pos := position{Holding: h, Cost: h.AvgCost * rules.Cents(h.Quantity), Price: h.AvgCost}
 		if q, err := priceOf(ctx, h.Symbol); err == nil {
 			pos.Price, pos.PriceIsLive = rules.Cents(q.Price), true
-			pos.DayChange = rules.Cents(q.Change()) * rules.Cents(h.Quantity)
+			// Today's change: shares held since yesterday move from
+			// yesterday's close; shares bought today move from what you paid.
+			newQty, newCost, err := s.db.BoughtSince(userID, h.Symbol, lastClose(s.now()))
+			if err != nil {
+				return portfolio{}, err
+			}
+			if newQty > h.Quantity { // some were sold again: count the rest at their average price
+				newCost = newCost * rules.Cents(h.Quantity) / rules.Cents(newQty)
+				newQty = h.Quantity
+			}
+			oldQty := rules.Cents(h.Quantity - newQty)
+			pos.DayChange = oldQty*rules.Cents(q.Change()) + (pos.Price*rules.Cents(newQty) - newCost)
 		}
 		// If the price can't be fetched we still show the holding, valued at
 		// what you paid, and flag it, rather than failing the whole page.
@@ -206,4 +217,19 @@ func (s *Server) buildPortfolio(ctx context.Context, userID int, priceOf priceFu
 		p.Positions[i].WeightPct = pctOf(p.Positions[i].Value, p.Total)
 	}
 	return p, nil
+}
+
+// lastClose is the most recent 4 pm New York market close before t:
+// where "today" starts for a stock's daily change.
+func lastClose(t time.Time) time.Time {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		ny = time.FixedZone("ET", -5*3600)
+	}
+	local := t.In(ny)
+	c := time.Date(local.Year(), local.Month(), local.Day(), 16, 0, 0, 0, ny)
+	if !c.Before(t) {
+		c = c.AddDate(0, 0, -1)
+	}
+	return c
 }

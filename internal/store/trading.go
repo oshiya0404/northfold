@@ -460,3 +460,26 @@ func (s *DB) Snapshots(userID int, since time.Time) ([]Snapshot, error) {
 	}
 	return out, rows.Err()
 }
+
+// FirstTradeAt is when the user placed their first order (zero if never).
+// The portfolio chart starts there, at the $100,000 starting value.
+func (s *DB) FirstTradeAt(userID int) (time.Time, error) {
+	var at sql.NullString
+	if err := s.db.QueryRow(`SELECT MIN(created_at) FROM orders WHERE user_id = ?`, userID).Scan(&at); err != nil {
+		return time.Time{}, err
+	}
+	if !at.Valid {
+		return time.Time{}, nil
+	}
+	return time.Parse(time.RFC3339, at.String)
+}
+
+// BoughtSince returns the shares bought (and what they cost) since a time.
+// Used for "today's change": shares bought today count from what you paid,
+// not from yesterday's closing price.
+func (s *DB) BoughtSince(userID int, symbol string, since time.Time) (qty int64, cost rules.Cents, err error) {
+	err = s.db.QueryRow(`SELECT COALESCE(SUM(quantity), 0), COALESCE(SUM(quantity * fill_price_cents), 0) FROM orders
+		WHERE user_id = ? AND symbol = ? AND side = 'buy' AND status = 'filled' AND filled_at >= ?`,
+		userID, symbol, ts(since)).Scan(&qty, &cost)
+	return qty, cost, err
+}

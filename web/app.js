@@ -289,6 +289,8 @@ $("#reset-form").addEventListener("submit", async (e) => {
 });
 
 $("#logout").addEventListener("click", async () => {
+  clearInterval(pfTimer);
+  stopStream();
   await api("POST", "/api/logout");
   showAuth();
 });
@@ -299,17 +301,25 @@ async function enterApp(user) {
   await refresh();
 }
 
-// ---------- navigation: Room tracker / Markets ----------
+// ---------- navigation: Room tracker / Markets / Portfolio ----------
 
 document.querySelectorAll(".nav-btn").forEach((btn) =>
   btn.addEventListener("click", () => showView(btn.dataset.view)));
 
-function showView(view) {
+// view: "tracker", "markets" or "portfolio". open: a stock to show in Markets.
+async function showView(view, open) {
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   $("#tracker-view").hidden = view !== "tracker";
   $("#markets-view").hidden = view !== "markets";
-  if (view === "markets") loadMarkets();
-  else stopStream(); // no live prices needed on the tracker: save the data budget
+  $("#portfolio-view").hidden = view !== "portfolio";
+  clearInterval(pfTimer);
+  if (view === "markets") {
+    await loadMarkets();
+    if (open) openStock(open);
+  } else {
+    stopStream(); // no live price stream needed here: save the data budget
+  }
+  if (view === "portfolio") openPortfolio();
 }
 
 // ---------- markets ----------
@@ -399,7 +409,11 @@ function startStream() {
   // EventSource keeps one request open; the server pushes "quote" events,
   // and the browser reconnects by itself if the connection drops.
   stream = new EventSource(`/api/market/stream?symbols=${symbols.join(",")}`);
-  stream.addEventListener("quote", (e) => paint(JSON.parse(e.data)));
+  stream.addEventListener("quote", (e) => {
+    const q = JSON.parse(e.data);
+    paint(q);
+    if (q.symbol === detail && !reviewing) updateTicket(); // keep "estimated cost" current
+  });
 }
 
 function stopStream() {
@@ -485,6 +499,10 @@ function openStock(sym, name) {
   $("#stock-star").textContent = watchlist.includes(sym) ? "★" : "☆";
   if (quotes[sym]) paint(quotes[sym], false);
   if (!name) fillName(sym);
+  $("#trade-msg").textContent = "";
+  $("#trade-form").reset();
+  resetTrade();
+  loadPortfolioData().then(updateTicket);
   startStream();
   loadChart();
 }
@@ -513,9 +531,9 @@ $("#stock-star").addEventListener("click", async () => {
   } catch (err) { $("#market-error").textContent = err.message; }
 });
 
-document.querySelectorAll(".range").forEach((b) => b.addEventListener("click", () => {
+document.querySelectorAll("#stock-view .range").forEach((b) => b.addEventListener("click", () => {
   range = b.dataset.range;
-  document.querySelectorAll(".range").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll("#stock-view .range").forEach((x) => x.classList.toggle("active", x === b));
   loadChart();
 }));
 
@@ -531,10 +549,10 @@ async function loadChart() {
   }
 }
 
-const LABEL = { "1D": "today", "1W": "past week", "1M": "past month", "1Y": "past year" };
-const when = (t) => new Date(t).toLocaleString("en-CA", range === "1Y" || range === "1M"
-  ? { month: "short", day: "numeric", year: range === "1Y" ? "numeric" : undefined }
-  : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const LABEL = { "1D": "today", "1W": "past week", "1M": "past month", "1Y": "past year", ALL: "all time" };
+const when = (t, rg) => new Date(t).toLocaleString("en-CA", rg === "1D" || rg === "1W"
+  ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+  : { month: "short", day: "numeric", year: rg === "1M" ? undefined : "numeric" });
 
 // niceStep picks a round gap between axis labels ($0.50, $1, $2, $5, $10 ...).
 function niceStep(span, count) {
@@ -549,36 +567,30 @@ const TICKS = {
   "1M": { key: (d) => d.toDateString(), every: 7, fmt: (d) => d.toLocaleDateString("en-CA", { month: "short", day: "numeric" }) },
   "1Y": { key: (d) => d.getMonth(), every: 2, fmt: (d) => d.toLocaleDateString("en-CA", { month: "short" }) },
 };
+TICKS.ALL = TICKS["1Y"];
 
-// drawChart builds the whole chart as SVG by hand: no chart library needed.
-// Layout: price line on top, volume bars under it, dates along the bottom,
-// price labels down the right side.
-function drawChart(bars) {
-  if (!bars.length) {
-    $("#chart").innerHTML = '<p class="hint">No trades in this period yet (markets may be closed).</p>';
-    $("#period").textContent = "";
-    $("#stats").innerHTML = "";
-    return;
-  }
-  const W = $("#chart").clientWidth || 800;
-  const R = 64;                        // right gutter for price labels
-  const PT = 10, PH = 240;             // price area: top, height
-  const VT = PT + PH + 8, VH = 44;     // volume area under it
-  const H = VT + VH + 24;              // + room for date labels
+// plot draws a line chart into `box` by hand, as SVG: no chart library.
+// pts: [{time, value, volume?}] in cents. Layout: line on top, optional
+// volume bars under it, dates along the bottom, prices down the right.
+// `base` is what "up or down" is measured against (a dashed line).
+function plot(box, pts, { rg, base, volume = false }) {
+  const W = box.clientWidth || 800;
+  const R = 72;                                  // right gutter for price labels
+  const PT = 10, PH = 240;                       // price area: top, height
+  const VH = volume ? 44 : 0, VT = PT + PH + (volume ? 8 : 0);
+  const H = VT + VH + 24;                        // + room for date labels
   const plotW = W - R;
 
-  const closes = bars.map((b) => b.close);
-  const first = bars[0].open, last = closes[closes.length - 1];
-  const q = quotes[detail];
-  const base = range === "1D" && q ? q.prevCloseCents : first; // what "up or down" is measured against
-  let lo = Math.min(...bars.map((b) => b.low), base), hi = Math.max(...bars.map((b) => b.high), base);
-  const pad = Math.max(1, (hi - lo) * 0.06);
+  const vals = pts.map((p) => p.value);
+  const last = vals[vals.length - 1];
+  let lo = Math.min(...vals, base), hi = Math.max(...vals, base);
+  const pad = Math.max(100, (hi - lo) * 0.08);   // at least $1 of headroom
   lo -= pad; hi += pad;
 
-  const x = (i) => (i / Math.max(1, bars.length - 1)) * plotW;
+  const x = (i) => (i / Math.max(1, pts.length - 1)) * plotW;
   const y = (v) => PT + (1 - (v - lo) / (hi - lo)) * PH;
-  const up = last >= base;
-  const color = up ? "var(--green)" : "var(--bad)";
+  const color = last >= base ? "var(--green)" : "var(--bad)";
+  const gid = `fill-${box.id}`;                  // unique gradient id per chart
 
   // Horizontal grid lines + price labels at round numbers.
   const step = niceStep(hi - lo, 4);
@@ -589,10 +601,10 @@ function drawChart(bars) {
   }
 
   // Vertical lines + date labels where the hour/day/month changes.
-  const t = TICKS[range];
+  const t = TICKS[rg];
   let lastKey = null, count = 0;
-  bars.forEach((bar, i) => {
-    const d = new Date(bar.time), k = t.key(d);
+  pts.forEach((p, i) => {
+    const d = new Date(p.time), k = t.key(d);
     if (k === lastKey) return;
     lastKey = k;
     if (i === 0 || count++ % t.every) return;
@@ -601,30 +613,65 @@ function drawChart(bars) {
   });
 
   // Volume bars, scaled to the busiest bar.
-  const vmax = Math.max(...bars.map((b) => b.volume), 1);
-  const bw = Math.max(1, plotW / bars.length - 1);
-  const vol = bars.map((b, i) => {
-    const h = (b.volume / vmax) * VH;
-    return `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${(VT + VH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}"/>`;
-  }).join("");
+  let vol = "";
+  if (volume) {
+    const vmax = Math.max(...pts.map((p) => p.volume), 1);
+    const bw = Math.max(1, plotW / pts.length - 1);
+    vol = pts.map((p, i) => {
+      const h = (p.volume / vmax) * VH;
+      return `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${(VT + VH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}"/>`;
+    }).join("");
+  }
 
-  const line = closes.map((c, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(c).toFixed(1)}`).join("");
-  const area = `${line}L${plotW},${PT + PH}L0,${PT + PH}Z`;
+  const line = vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const area = `${line}L${x(pts.length - 1)},${PT + PH}L0,${PT + PH}Z`;
 
-  $("#chart").innerHTML = `
+  box.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img">
-      <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="${color}" stop-opacity=".28"/><stop offset="1" stop-color="${color}" stop-opacity="0"/>
       </linearGradient></defs>
       ${grid}
       <line x1="0" x2="${plotW}" y1="${y(base)}" y2="${y(base)}" class="base"/>
-      <path d="${area}" fill="url(#fill)"/>
+      <path d="${area}" fill="url(#${gid})"/>
       <path d="${line}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round"/>
       <g class="vol">${vol}</g>
-      <line id="cross" x1="0" x2="0" y1="${PT}" y2="${VT + VH}" class="cross" visibility="hidden"/>
-      <circle id="dot" r="4" fill="${color}" stroke="#fff" stroke-width="2" visibility="hidden"/>
+      <line class="cross" x1="0" x2="0" y1="${PT}" y2="${VT + VH}" visibility="hidden"/>
+      <circle class="dot" r="4" fill="${color}" stroke="#fff" stroke-width="2" visibility="hidden"/>
     </svg>
-    <div id="tip" class="tip" hidden></div>`;
+    <div class="tip" hidden></div>`;
+
+  // Hover: show the value at the point under the mouse (or finger).
+  const svg = box.querySelector("svg"), tip = box.querySelector(".tip");
+  const cross = box.querySelector(".cross"), dot = box.querySelector(".dot");
+  const show = (on) => { tip.hidden = !on; cross.setAttribute("visibility", on ? "visible" : "hidden"); dot.setAttribute("visibility", on ? "visible" : "hidden"); };
+  const move = (e) => {
+    const r = svg.getBoundingClientRect();
+    const px = ((e.touches ? e.touches[0].clientX : e.clientX) - r.left) * (W / r.width);
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((px / plotW) * (pts.length - 1))));
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i));
+    dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(vals[i]));
+    tip.textContent = `${money(vals[i])} · ${when(pts[i].time, rg)}`;
+    tip.style.left = `${Math.min(r.width - 190, Math.max(0, (x(i) / W) * r.width - 95))}px`;
+    show(true);
+  };
+  svg.addEventListener("mousemove", move);
+  svg.addEventListener("touchmove", move, { passive: true });
+  svg.addEventListener("mouseleave", () => show(false));
+}
+
+// drawChart: one stock's price chart, period change and stats.
+function drawChart(bars) {
+  if (!bars.length) {
+    $("#chart").innerHTML = '<p class="hint">No trades in this period yet (markets may be closed).</p>';
+    $("#period").textContent = "";
+    $("#stats").innerHTML = "";
+    return;
+  }
+  const first = bars[0].open, last = bars[bars.length - 1].close;
+  const q = quotes[detail];
+  const base = range === "1D" && q ? q.prevCloseCents : first;
+  plot($("#chart"), bars.map((b) => ({ time: b.time, value: b.close, volume: b.volume })), { rg: range, base, volume: true });
 
   const change = last - base;
   $("#period").innerHTML = `<span class="${dir(change)}">${signed(change)} (${pct((change / base) * 100)})</span> ${LABEL[range]}` +
@@ -634,25 +681,160 @@ function drawChart(bars) {
     ["Low", money(Math.min(...bars.map((b) => b.low)))],
     ["Volume", bars.reduce((s, b) => s + b.volume, 0).toLocaleString("en-CA")],
   ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+}
 
-  // Hover: show the price at the point under the mouse (or finger).
-  const svg = $("#chart svg"), tip = $("#tip");
-  const move = (e) => {
-    const box = svg.getBoundingClientRect();
-    const px = ((e.touches ? e.touches[0].clientX : e.clientX) - box.left) * (W / box.width);
-    const i = Math.max(0, Math.min(bars.length - 1, Math.round((px / plotW) * (bars.length - 1))));
-    $("#cross").setAttribute("x1", x(i)); $("#cross").setAttribute("x2", x(i));
-    $("#cross").setAttribute("visibility", "visible");
-    $("#dot").setAttribute("cx", x(i)); $("#dot").setAttribute("cy", y(closes[i]));
-    $("#dot").setAttribute("visibility", "visible");
-    tip.hidden = false;
-    tip.textContent = `${money(closes[i])} · ${when(bars[i].time)}`;
-    tip.style.left = `${Math.min(box.width - 190, Math.max(0, (x(i) / W) * box.width - 95))}px`;
-  };
-  const leave = () => { tip.hidden = true; $("#cross").setAttribute("visibility", "hidden"); $("#dot").setAttribute("visibility", "hidden"); };
-  svg.addEventListener("mousemove", move);
-  svg.addEventListener("touchmove", move, { passive: true });
-  svg.addEventListener("mouseleave", leave);
+// ---------- buy / sell (paper trading) ----------
+
+let side = "buy";
+let pf = null;          // latest /api/portfolio, for buying power and shares owned
+let reviewing = false;  // first click = review, second click = place the order
+
+async function loadPortfolioData() {
+  try { pf = await api("GET", "/api/portfolio"); } catch { pf = null; }
+  return pf;
+}
+
+function resetTrade() {
+  reviewing = false;
+  $("#trade-review").hidden = true;
+  $("#trade-error").textContent = "";
+  updateTicket();
+}
+
+document.querySelectorAll(".side").forEach((b) => b.addEventListener("click", () => {
+  side = b.dataset.side;
+  document.querySelectorAll(".side").forEach((x) => x.classList.toggle("active", x === b));
+  $("#trade-msg").textContent = "";
+  resetTrade();
+}));
+
+$("#trade-form").addEventListener("input", () => { $("#trade-msg").textContent = ""; resetTrade(); });
+
+// updateTicket shows the estimate, buying power and shares owned as you type.
+function updateTicket() {
+  const f = $("#trade-form");
+  const limit = f.type.value === "limit";
+  $("#limit-row").hidden = !limit;
+  f.limit.required = limit;
+  const qty = Number(f.quantity.value) || 0;
+  const price = limit ? Math.round(Number(f.limit.value) * 100) : quotes[detail]?.priceCents;
+  const owned = pf?.positions.find((p) => p.symbol === detail)?.quantity || 0;
+  const lines = [];
+  if (qty && price) lines.push(`${side === "buy" ? "Estimated cost" : "Estimated proceeds"}: <b>${money(qty * price)}</b>`);
+  if (pf) lines.push(side === "buy" ? `Buying power: ${money(pf.cashCents)}` : `You own ${owned} share${owned === 1 ? "" : "s"}`);
+  $("#trade-est").innerHTML = lines.join(" · ");
+  const btn = $("#trade-submit");
+  btn.textContent = `${reviewing ? "Confirm" : "Review"} ${side} ${detail || ""}`;
+  btn.className = side === "buy" ? "buy-btn" : "sell-btn";
+}
+
+$("#trade-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const qty = Number(f.quantity.value);
+  const limit = f.type.value === "limit";
+  const limitCents = limit ? Math.round(Number(f.limit.value) * 100) : 0;
+  $("#trade-error").textContent = "";
+
+  // Step 1: review. Real apps make you confirm before money moves.
+  if (!reviewing) {
+    reviewing = true;
+    const what = `${side === "buy" ? "Buy" : "Sell"} ${qty} ${detail}`;
+    $("#trade-review").innerHTML = limit
+      ? `${what} <b>only if</b> the price ${side === "buy" ? "drops to" : "rises to"} ${money(limitCents)} ${side === "buy" ? "or less" : "or more"}. It waits until then.`
+      : `${what} <b>now</b> at the market price (about ${money(qty * (quotes[detail]?.priceCents || 0))}).`;
+    $("#trade-review").hidden = false;
+    updateTicket();
+    return;
+  }
+
+  // Step 2: place it.
+  const body = { symbol: detail, side, type: f.type.value, quantity: qty };
+  if (limit) body.limitPriceCents = limitCents;
+  try {
+    const o = await api("POST", "/api/orders", body);
+    $("#trade-msg").textContent = o.status === "filled"
+      ? `✓ ${o.side === "buy" ? "Bought" : "Sold"} ${o.quantity} ${o.symbol} at ${money(o.fillPriceCents)}.`
+      : `✓ Limit order placed: ${o.side} ${o.quantity} ${o.symbol} at ${money(o.limitPriceCents)}. See Portfolio to cancel it.`;
+    f.quantity.value = "";
+    await loadPortfolioData();
+  } catch (err) {
+    $("#trade-error").textContent = err.message;
+  }
+  // Back to "review" mode, but keep the message or error on screen.
+  reviewing = false;
+  $("#trade-review").hidden = true;
+  updateTicket();
+});
+
+// ---------- portfolio page ----------
+
+let pfRange = "1M";
+let pfTimer = null;
+
+document.querySelectorAll("#portfolio-view .range").forEach((b) => b.addEventListener("click", () => {
+  pfRange = b.dataset.range;
+  document.querySelectorAll("#portfolio-view .range").forEach((x) => x.classList.toggle("active", x === b));
+  loadHistory();
+}));
+
+// Clicking a stock in your holdings opens its page in Markets.
+$("#holdings").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-open]");
+  if (el) showView("markets", el.dataset.open);
+});
+
+async function loadPortfolio() {
+  const p = await loadPortfolioData();
+  if (!p) { $("#pf-error").textContent = "Couldn't load your portfolio."; return; }
+  $("#pf-error").textContent = "";
+  $("#pf-total").textContent = money(p.totalCents);
+  $("#pf-gain").innerHTML = `<span class="${dir(p.gainCents)}">${signed(p.gainCents)} (${pct(p.gainPct)})</span> all time · ` +
+    `<span class="${dir(p.dayChangeCents)}">${signed(p.dayChangeCents)}</span> today`;
+  $("#pf-cards").innerHTML = [
+    ["Buying power", p.cashCents, "Cash you can spend now"],
+    ["Invested", p.investedCents, "Live value of your shares"],
+    ["Reserved", p.reservedCents, "Set aside for waiting buy orders"],
+  ].map(([k, v, hint]) => `<div title="${hint}"><dt>${k}</dt><dd>${money(v)}</dd></div>`).join("");
+
+  $("#pf-empty").hidden = p.positions.length > 0;
+  $("#holdings-table").hidden = p.positions.length === 0;
+  $("#holdings").innerHTML = p.positions.map((h) => `
+    <tr>
+      <td><b class="open" data-open="${esc(h.symbol)}">${esc(h.symbol)}</b></td>
+      <td class="num">${h.quantity}</td>
+      <td class="num">${money(h.avgCostCents)}</td>
+      <td class="num">${money(h.priceCents)}${h.priceIsLive ? "" : ' <span title="Live price unavailable">*</span>'}</td>
+      <td class="num">${money(h.valueCents)}</td>
+      <td class="num ${dir(h.gainCents)}">${signed(h.gainCents)}<br><small>${pct(h.gainPct)}</small></td>
+      <td class="num ${dir(h.dayChangeCents)}">${signed(h.dayChangeCents)}</td>
+      <td class="num">${h.weightPct.toFixed(1)}%</td>
+    </tr>`).join("");
+}
+
+async function loadHistory() {
+  const box = $("#pf-chart");
+  try {
+    const h = await api("GET", `/api/portfolio/history?range=${pfRange}`);
+    if (h.points.length < 2) {
+      box.innerHTML = '<p class="hint">Your chart fills in as time passes: a point is saved every 15 minutes.</p>';
+      $("#pf-period").textContent = "";
+      return;
+    }
+    const pts = h.points.map((p) => ({ time: p.time, value: p.valueCents }));
+    plot(box, pts, { rg: pfRange, base: pts[0].value });
+    $("#pf-period").innerHTML = `<span class="${dir(h.changeCents)}">${signed(h.changeCents)} (${pct(h.changePct)})</span> ${LABEL[pfRange]}`;
+  } catch (err) {
+    box.innerHTML = `<p class="hint">${esc(err.message)}</p>`;
+  }
+}
+
+function openPortfolio() {
+  loadPortfolio();
+  loadHistory();
+  // Refresh every 15 seconds while you're looking: prices keep moving.
+  clearInterval(pfTimer);
+  pfTimer = setInterval(loadPortfolio, 15000);
 }
 
 // ---------- start ----------

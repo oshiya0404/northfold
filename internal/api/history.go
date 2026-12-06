@@ -101,6 +101,20 @@ func (s *Server) portfolioHistory(w http.ResponseWriter, r *http.Request, u stor
 		return
 	}
 
+	// Before the first snapshot is saved, start the line at the first trade:
+	// the account was worth exactly $100,000 then (buying doesn't change
+	// the total, it swaps cash for shares).
+	if len(snaps) == 0 {
+		first, err := s.db.FirstTradeAt(u.ID)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		if !first.IsZero() && !first.Before(since) {
+			snaps = append(snaps, store.Snapshot{At: first, Value: store.StartingCash})
+		}
+	}
+
 	// Thin out the points: keep the LAST value in each time bucket (one per
 	// day for 1Y). A year of 15-minute snapshots would be 35,000 points;
 	// a chart only needs a few hundred.
