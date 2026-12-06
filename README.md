@@ -53,6 +53,8 @@ Northfold combines deposits from every institution and applies the CRA rules its
 
 ## How it's built
 
+**Design notes:** [docs/DESIGN.md](docs/DESIGN.md) explains each major decision (problem, what I built, the trade-off, measured outcome), including the double-entry ledger, the race-condition-proof trading engine, idempotent retries and the shared price feed.
+
 ```
 cmd/northfold/        main.go: starts the server, reads settings from environment variables
 cmd/loadtest/         sends realistic traffic to a running server and reports latency percentiles
