@@ -100,7 +100,7 @@ func (s *DB) MarketOrder(userID int, symbol string, side Side, qty int64, price 
 }
 
 // fill moves the cash and shares for one trade, inside the caller's
-// transaction. Limit orders (next commit) will reuse it.
+// transaction. Market orders and limit-order fills both use it.
 func fill(tx *sql.Tx, userID int, symbol string, side Side, qty int64, price rules.Cents) error {
 	if err := ensureCash(tx, userID); err != nil {
 		return err
@@ -135,8 +135,14 @@ func fill(tx *sql.Tx, userID int, symbol string, side Side, qty int64, price rul
 		return err
 	}
 
-	// Selling: you can only sell what you own (no short selling).
-	if held < qty {
+	// Selling: you can only sell what you own (no short selling), minus
+	// shares already promised to open limit-sell orders.
+	var promised int64
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(quantity), 0) FROM orders
+		WHERE user_id = ? AND symbol = ? AND side = 'sell' AND status = 'open'`, userID, symbol).Scan(&promised); err != nil {
+		return err
+	}
+	if held-promised < qty {
 		return ErrNotEnoughShares
 	}
 	if held == qty {
@@ -188,4 +194,202 @@ func (s *DB) Orders(userID, limit int) ([]Order, error) {
 		out = append(out, o)
 	}
 	return out, rows.Err()
+}
+
+// ---------- limit orders ----------
+//
+// A limit order says "buy only at $X or cheaper" or "sell only at $X or
+// higher". It waits as 'open' until the live price gets there, then the
+// matcher fills it.
+//
+// While a BUY waits, its cash is set aside ("reserved") so you can't spend
+// the same money twice. A SELL reserves its shares the same way: fill()
+// subtracts shares promised to open sells before allowing another sale.
+
+var ErrNotOpen = errors.New("that order isn't open any more")
+
+// LimitOrder places a waiting order.
+func (s *DB) LimitOrder(userID int, symbol string, side Side, qty int64, limit rules.Cents, now time.Time) (Order, error) {
+	if (side != Buy && side != Sell) || qty < 1 || qty > MaxShares || limit <= 0 {
+		return Order{}, ErrBadOrder
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Order{}, err
+	}
+	defer tx.Rollback()
+	if err := ensureCash(tx, userID); err != nil {
+		return Order{}, err
+	}
+
+	if side == Buy {
+		total := limit * rules.Cents(qty)
+		res, err := tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents - ? WHERE user_id = ? AND cash_cents >= ?`,
+			total, userID, total)
+		if err != nil {
+			return Order{}, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return Order{}, ErrNotEnoughCash
+		}
+	} else {
+		var held, promised int64
+		if err := tx.QueryRow(`SELECT
+			COALESCE((SELECT quantity FROM holdings WHERE user_id = ?1 AND symbol = ?2), 0),
+			COALESCE((SELECT SUM(quantity) FROM orders WHERE user_id = ?1 AND symbol = ?2 AND side = 'sell' AND status = 'open'), 0)`,
+			userID, symbol).Scan(&held, &promised); err != nil {
+			return Order{}, err
+		}
+		if held-promised < qty {
+			return Order{}, ErrNotEnoughShares
+		}
+	}
+
+	res, err := tx.Exec(`INSERT INTO orders (user_id, symbol, side, type, quantity, limit_price_cents, status, created_at)
+		VALUES (?, ?, ?, 'limit', ?, ?, 'open', ?)`, userID, symbol, side, qty, limit, ts(now))
+	if err != nil {
+		return Order{}, err
+	}
+	id, _ := res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return Order{}, err
+	}
+	return Order{ID: int(id), Symbol: symbol, Side: side, Type: "limit", Quantity: qty,
+		LimitPrice: &limit, Status: "open", CreatedAt: ts(now)}, nil
+}
+
+// CancelOrder cancels one of the user's open orders and gives back any
+// reserved cash. The user_id check means you can only cancel your own.
+func (s *DB) CancelOrder(userID, orderID int) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var side Side
+	var qty int64
+	var limit rules.Cents
+	err = tx.QueryRow(`SELECT side, quantity, limit_price_cents FROM orders WHERE id = ? AND user_id = ? AND status = 'open'`,
+		orderID, userID).Scan(&side, &qty, &limit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE orders SET status = 'cancelled' WHERE id = ?`, orderID); err != nil {
+		return err
+	}
+	if side == Buy {
+		if _, err := tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`,
+			limit*rules.Cents(qty), userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// OpenOrderSymbols lists every symbol that has a waiting order (any user),
+// so the matcher knows which prices to watch.
+func (s *DB) OpenOrderSymbols() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT symbol FROM orders WHERE status = 'open' ORDER BY symbol`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var sym string
+		if err := rows.Scan(&sym); err != nil {
+			return nil, err
+		}
+		out = append(out, sym)
+	}
+	return out, rows.Err()
+}
+
+// FillLimitOrders fills every open order on this symbol that the live
+// price has reached, oldest first (first come, first served). It returns
+// how many were filled. A sell whose shares were sold some other way in
+// the meantime is marked 'rejected'.
+func (s *DB) FillLimitOrders(symbol string, price rules.Cents, now time.Time) (int, error) {
+	// Buys fill when the price drops to the limit or below; sells when it
+	// rises to the limit or above.
+	rows, err := s.db.Query(`SELECT id FROM orders WHERE status = 'open' AND symbol = ?
+		AND ((side = 'buy' AND ? <= limit_price_cents) OR (side = 'sell' AND ? >= limit_price_cents))
+		ORDER BY id`, symbol, price, price)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+
+	filled := 0
+	for _, id := range ids {
+		ok, err := s.fillOne(id, price, now)
+		if err != nil {
+			return filled, err
+		}
+		if ok {
+			filled++
+		}
+	}
+	return filled, nil
+}
+
+// fillOne fills one order in its own transaction. It re-checks the order
+// is still open, in case the user cancelled it a moment ago.
+func (s *DB) fillOne(id int, price rules.Cents, now time.Time) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var userID int
+	var symbol string
+	var side Side
+	var qty int64
+	var limit rules.Cents
+	err = tx.QueryRow(`SELECT user_id, symbol, side, quantity, limit_price_cents FROM orders WHERE id = ? AND status = 'open'`,
+		id).Scan(&userID, &symbol, &side, &qty, &limit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil // cancelled or filled already
+	}
+	if err != nil {
+		return false, err
+	}
+
+	// Mark it filled first, so fill() doesn't count it as "promised" shares.
+	if _, err := tx.Exec(`UPDATE orders SET status = 'filled', fill_price_cents = ?, filled_at = ? WHERE id = ?`,
+		price, ts(now), id); err != nil {
+		return false, err
+	}
+	if side == Buy {
+		// Give back the reserved cash; fill() then charges the real price,
+		// which is the limit or better, so it always fits.
+		if _, err := tx.Exec(`UPDATE paper_cash SET cash_cents = cash_cents + ? WHERE user_id = ?`,
+			limit*rules.Cents(qty), userID); err != nil {
+			return false, err
+		}
+	}
+	err = fill(tx, userID, symbol, side, qty, price)
+	if errors.Is(err, ErrNotEnoughShares) {
+		// Can't happen normally (shares are reserved), but never crash on it.
+		if _, err := tx.Exec(`UPDATE orders SET status = 'rejected', fill_price_cents = NULL, filled_at = NULL WHERE id = ?`, id); err != nil {
+			return false, err
+		}
+		return false, tx.Commit()
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/oshiya0404/northfold/internal/market"
 	"github.com/oshiya0404/northfold/internal/rules"
 	"github.com/oshiya0404/northfold/internal/store"
+	"github.com/oshiya0404/northfold/internal/trading"
 	"github.com/oshiya0404/northfold/web"
 )
 
@@ -54,8 +55,14 @@ func New(db *store.DB, cfg Config) *Server {
 		market: cfg.Market, hub: market.NewHub(cfg.Market)}
 }
 
-// StartMarket runs the live price loop in the background until ctx ends.
-func (s *Server) StartMarket(ctx context.Context) { go s.hub.Run(ctx) }
+// StartMarket runs the live price loop and the limit-order matcher in the
+// background until ctx ends.
+func (s *Server) StartMarket(ctx context.Context) {
+	go s.hub.Run(ctx)
+	// Background job that fills limit orders when the price gets there.
+	m := &trading.Matcher{DB: s.db, Hub: s.hub, Now: s.now, Every: 5 * time.Second}
+	go m.Run(ctx)
+}
 
 // Routes uses Go's built-in router: "METHOD /path/{param}".
 func (s *Server) Routes() http.Handler {
