@@ -36,9 +36,9 @@ func TestDatabaseStoresHashNotToken(t *testing.T) {
 
 func TestCookieIsHardened(t *testing.T) {
 	rec := httptest.NewRecorder()
-	SetCookie(rec, "abc", time.Now().Add(time.Hour), true)
+	SetCookie(rec, "abc", time.Hour, true)
 	c := rec.Result().Cookies()[0]
-	if c.Name != CookieName || c.Value != "abc" {
+	if c.Name != CookieName || c.Value != "abc" || c.MaxAge != 3600 {
 		t.Fatalf("unexpected cookie %+v", c)
 	}
 	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {

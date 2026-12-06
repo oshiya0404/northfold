@@ -38,16 +38,18 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SetCookie stores the token in the browser.
+// SetCookie stores the token in the browser for `ttl` (e.g. 7 days).
+// MaxAge counts from when the browser receives it, so it works even if the
+// server's clock and the browser's clock disagree.
 //   - HttpOnly: JavaScript can't read it, so injected scripts can't steal it
 //   - Secure:   only sent over HTTPS (turned off for local http development)
 //   - SameSite: not sent when another website submits a form to ours (blocks CSRF)
-func SetCookie(w http.ResponseWriter, token string, expires time.Time, secure bool) {
+func SetCookie(w http.ResponseWriter, token string, ttl time.Duration, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    token,
 		Path:     "/",
-		Expires:  expires,
+		MaxAge:   int(ttl.Seconds()),
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
