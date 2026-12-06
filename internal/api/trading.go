@@ -155,7 +155,7 @@ func pctOf(part, whole rules.Cents) float64 {
 
 // GET /api/portfolio
 func (s *Server) getPortfolio(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, err := s.buildPortfolio(r.Context(), u.ID)
+	p, err := s.buildPortfolio(r.Context(), u.ID, s.livePrice)
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -163,7 +163,11 @@ func (s *Server) getPortfolio(w http.ResponseWriter, r *http.Request, u store.Us
 	writeJSON(w, http.StatusOK, p)
 }
 
-func (s *Server) buildPortfolio(ctx context.Context, userID int) (portfolio, error) {
+// priceFunc looks up a live price. Passing it in lets the snapshot job
+// share one price lookup across every user who owns the same stock.
+type priceFunc func(ctx context.Context, sym string) (market.Quote, error)
+
+func (s *Server) buildPortfolio(ctx context.Context, userID int, priceOf priceFunc) (portfolio, error) {
 	cash, err := s.db.Cash(userID)
 	if err != nil {
 		return portfolio{}, err
@@ -182,7 +186,7 @@ func (s *Server) buildPortfolio(ctx context.Context, userID int) (portfolio, err
 	p := portfolio{Cash: cash, Reserved: reserved, Starting: store.StartingCash, Positions: []position{}}
 	for _, h := range holdings {
 		pos := position{Holding: h, Cost: h.AvgCost * rules.Cents(h.Quantity), Price: h.AvgCost}
-		if q, err := s.livePrice(ctx, h.Symbol); err == nil {
+		if q, err := priceOf(ctx, h.Symbol); err == nil {
 			pos.Price, pos.PriceIsLive = rules.Cents(q.Price), true
 			pos.DayChange = rules.Cents(q.Change()) * rules.Cents(h.Quantity)
 		}

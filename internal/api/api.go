@@ -55,13 +55,15 @@ func New(db *store.DB, cfg Config) *Server {
 		market: cfg.Market, hub: market.NewHub(cfg.Market)}
 }
 
-// StartMarket runs the live price loop and the limit-order matcher in the
-// background until ctx ends.
+// StartMarket runs the live price loop, the limit-order matcher and the
+// portfolio snapshot job in the background until ctx ends.
 func (s *Server) StartMarket(ctx context.Context) {
 	go s.hub.Run(ctx)
 	// Background job that fills limit orders when the price gets there.
 	m := &trading.Matcher{DB: s.db, Hub: s.hub, Now: s.now, Every: 5 * time.Second}
 	go m.Run(ctx)
+	// Saves everyone's account value every 15 minutes for the history chart.
+	go s.runSnapshots(ctx)
 }
 
 // Routes uses Go's built-in router: "METHOD /path/{param}".
@@ -100,6 +102,7 @@ func (s *Server) Routes() http.Handler {
 
 	// Paper trading (pretend money, real prices).
 	mux.HandleFunc("GET /api/portfolio", s.private(s.getPortfolio))
+	mux.HandleFunc("GET /api/portfolio/history", s.private(s.portfolioHistory))
 	mux.HandleFunc("GET /api/orders", s.private(s.listOrders))
 	mux.HandleFunc("POST /api/orders", s.private(s.placeOrder))
 	mux.HandleFunc("DELETE /api/orders/{id}", s.private(s.cancelOrder))

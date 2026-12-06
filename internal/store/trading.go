@@ -402,3 +402,61 @@ func (s *DB) Reserved(userID int) (rules.Cents, error) {
 		WHERE user_id = ? AND side = 'buy' AND status = 'open'`, userID).Scan(&c)
 	return c, err
 }
+
+// ---------- portfolio history ----------
+
+// Snapshot is the account's total value at one moment.
+type Snapshot struct {
+	At    time.Time   `json:"time"`
+	Value rules.Cents `json:"valueCents"`
+}
+
+// TraderIDs lists users who have started paper trading.
+func (s *DB) TraderIDs() ([]int, error) {
+	rows, err := s.db.Query(`SELECT user_id FROM paper_cash ORDER BY user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// SaveSnapshot records the value at a time. Saving the same time twice
+// keeps the newer value (upsert), so a restarted job can't make duplicates.
+func (s *DB) SaveSnapshot(userID int, at time.Time, value rules.Cents) error {
+	_, err := s.db.Exec(`INSERT INTO portfolio_snapshots (user_id, at, value_cents) VALUES (?, ?, ?)
+		ON CONFLICT (user_id, at) DO UPDATE SET value_cents = excluded.value_cents`, userID, ts(at), value)
+	return err
+}
+
+// Snapshots returns the user's values since a time, oldest first.
+// Times are stored as RFC 3339 text in UTC, which sorts correctly as text.
+func (s *DB) Snapshots(userID int, since time.Time) ([]Snapshot, error) {
+	rows, err := s.db.Query(`SELECT at, value_cents FROM portfolio_snapshots WHERE user_id = ? AND at >= ? ORDER BY at`,
+		userID, ts(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Snapshot{}
+	for rows.Next() {
+		var at string
+		var sn Snapshot
+		if err := rows.Scan(&at, &sn.Value); err != nil {
+			return nil, err
+		}
+		if sn.At, err = time.Parse(time.RFC3339, at); err != nil {
+			return nil, err
+		}
+		out = append(out, sn)
+	}
+	return out, rows.Err()
+}

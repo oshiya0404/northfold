@@ -214,3 +214,27 @@ func TestOpenOrderSymbols(t *testing.T) {
 		t.Fatalf("symbols = %v", syms)
 	}
 }
+
+func TestSnapshots(t *testing.T) {
+	s := newTestDB(t)
+	a, _ := s.CreateUser("a@example.com", "h")
+	b, _ := s.CreateUser("b@example.com", "h")
+	s.MarketOrder(a.ID, "TD", Buy, 1, 60_00, tradeTime) // only A has traded
+
+	if ids, _ := s.TraderIDs(); len(ids) != 1 || ids[0] != a.ID {
+		t.Fatalf("traders = %v, want only user A", ids)
+	}
+	day := 24 * time.Hour
+	s.SaveSnapshot(a.ID, tradeTime.Add(-3*day), 100_000_00)
+	s.SaveSnapshot(a.ID, tradeTime.Add(-1*day), 101_000_00)
+	s.SaveSnapshot(a.ID, tradeTime.Add(-1*day), 101_500_00) // same time again: replaces
+	s.SaveSnapshot(b.ID, tradeTime, 5)
+
+	got, _ := s.Snapshots(a.ID, tradeTime.Add(-2*day))
+	if len(got) != 1 || got[0].Value != 101_500_00 || !got[0].At.Equal(tradeTime.Add(-day)) {
+		t.Fatalf("snapshots = %+v", got)
+	}
+	if all, _ := s.Snapshots(a.ID, time.Time{}); len(all) != 2 {
+		t.Fatalf("all snapshots = %+v", all)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/oshiya0404/northfold/internal/market"
+	"github.com/oshiya0404/northfold/internal/rules"
 )
 
 // fakeMarket: prices we set by hand, so the test knows the exact numbers.
@@ -135,5 +136,47 @@ func TestLimitOrderAlreadyPastTheLimitFillsNow(t *testing.T) {
 	b.call("POST", "/api/orders", `{"symbol":"RY","side":"buy","type":"limit","quantity":2,"limitPriceCents":12500}`, &o)
 	if o["status"] != "filled" || o["fillPriceCents"] != float64(120_00) {
 		t.Fatalf("order = %v", o)
+	}
+}
+
+func TestPortfolioHistory(t *testing.T) {
+	ts, srv := newTestServerWithHandle(t)
+	f := &fakeMarket{price: map[string][2]market.Cents{}}
+	srv.market, srv.hub = f, market.NewHub(f)
+	b := newBrowser(t, ts)
+	b.signup("a@example.com")
+	f.set("AAPL", 100_00, 100_00)
+	b.call("POST", "/api/orders", `{"symbol":"AAPL","side":"buy","type":"market","quantity":100}`, nil)
+
+	// Run the snapshot job at three moments while the price climbs.
+	start := srv.now()
+	for i, price := range []market.Cents{100_00, 110_00, 120_00} {
+		f.set("AAPL", price, price)
+		if err := srv.snapshotAll(context.Background(), start.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.now = func() time.Time { return start.Add(3 * time.Hour) }
+	f.set("AAPL", 125_00, 125_00)
+
+	var h history
+	if code := b.call("GET", "/api/portfolio/history?range=1D", "", &h); code != http.StatusOK {
+		t.Fatalf("history = %d", code)
+	}
+	// 3 saved points + the live value now: $100,000 -> $101,000 -> $102,000 -> $102,500.
+	want := []rules.Cents{100_000_00, 101_000_00, 102_000_00, 102_500_00}
+	if len(h.Points) != len(want) {
+		t.Fatalf("points = %+v", h.Points)
+	}
+	for i, w := range want {
+		if h.Points[i].Value != w {
+			t.Errorf("point %d = %v, want %v", i, h.Points[i].Value, w)
+		}
+	}
+	if h.Change != 2_500_00 || h.ChangePct != 2.5 {
+		t.Fatalf("change = %v (%v%%), want +$2,500 (+2.5%%)", h.Change, h.ChangePct)
+	}
+	if code := b.call("GET", "/api/portfolio/history?range=5Y", "", nil); code != http.StatusBadRequest {
+		t.Fatalf("bad range = %d", code)
 	}
 }
