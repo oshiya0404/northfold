@@ -1,47 +1,69 @@
 :root {
-  --bg: #f6f4ef;
+  /* Green = growth and "money is fine". Sky blue = trust and calm (why most banks use blue).
+     Orange = the one colour for attention. Deep navy text keeps it professional. */
+  --bg: #f3f9fd;            /* barely-blue white */
   --panel: #ffffff;
-  --ink: #1d2a2f;
-  --muted: #66737a;
-  --line: #e3e0d8;
-  --accent: #1f4b45;      /* deep spruce */
-  --good: #2f6b3a;
-  --bad: #b23a2c;          /* maple red */
-  --warn: #a86a12;
+  --ink: #0f2533;           /* deep navy text */
+  --muted: #5b7083;
+  --line: #dbe8f1;
+  --green: #2fd37a;         /* bright, light green for fills and buttons */
+  --green-ink: #0c7a3e;     /* darker green for green TEXT (readable on white) */
+  --green-soft: #e3f9ec;
+  --sky: #38b6f4;           /* sky blue for highlights */
+  --sky-ink: #0b6fa4;       /* darker sky for small blue text */
+  --sky-soft: #e4f5fe;
+  --bad: #f26a2e;           /* warm orange-red for "over the limit" */
+  --bad-ink: #c2410c;
+  --bad-soft: #fff0e8;
   font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); }
 header, main, footer { max-width: 960px; margin: 0 auto; padding: 0 20px; }
 header { padding-top: 36px; }
-h1 { margin: 0; font-size: 30px; letter-spacing: -0.5px; color: var(--accent); }
+h1 { margin: 0; font-size: 30px; letter-spacing: -0.5px; color: var(--ink); }
+h1::after { content: ""; display: block; width: 44px; height: 5px; border-radius: 3px; margin-top: 6px; background: linear-gradient(90deg, var(--green), var(--sky)); }
 header p { color: var(--muted); margin: 6px 0 24px; }
 h2 { font-size: 16px; margin: 0 0 14px; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-bottom: 18px; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-.card .type { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: var(--muted); }
+.card { background: var(--panel); border: 1px solid var(--line); border-top: 4px solid var(--sky); border-radius: 10px; padding: 16px; }
+.card .type { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: var(--sky-ink); }
 .card .room { font-size: 26px; font-weight: 700; margin: 6px 0 2px; }
-.card .room.over { color: var(--bad); }
+.card .room.over { color: var(--bad-ink); }
 .card .detail { font-size: 13px; color: var(--muted); line-height: 1.5; }
-.bar { height: 6px; background: var(--line); border-radius: 3px; margin: 10px 0 8px; overflow: hidden; }
-.bar span { display: block; height: 100%; background: var(--accent); }
+.bar { height: 8px; background: var(--sky-soft); border-radius: 3px; margin: 10px 0 8px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--green); border-radius: 4px; }
 .bar span.over { background: var(--bad); }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 18px; }
 .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; }
+input:focus, select:focus { outline: 2px solid var(--sky); outline-offset: 1px; }
 input, select { font: inherit; font-size: 14px; color: var(--ink); padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; min-width: 150px; }
-button { font: inherit; font-size: 14px; font-weight: 600; padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+button { font: inherit; font-size: 14px; font-weight: 700; padding: 8px 16px; border: 0; border-radius: 8px; background: var(--green); color: #06301a; cursor: pointer; transition: transform .08s, filter .15s; }
+button:hover { filter: brightness(1.06); }
+button:active { transform: translateY(1px); }
 button.link { background: none; color: var(--muted); padding: 0 4px; font-weight: 400; }
-button.link:hover { color: var(--bad); }
+button.link:hover { color: var(--bad-ink); }
 
 ul { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
-li.chip { font-size: 13px; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+li.chip { font-size: 13px; background: var(--sky-soft); color: var(--sky-ink); border-radius: 999px; padding: 4px 10px; }
 table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 14px; }
 th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); padding: 6px 4px; }
 td { border-bottom: 1px solid var(--line); padding: 7px 4px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 
-#error { color: var(--bad); min-height: 1em; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+@media (max-width: 760px) { .two { grid-template-columns: 1fr; } }
+label.inline { flex-direction: row; align-items: center; gap: 6px; font-size: 14px; color: var(--ink); }
+label.inline input { min-width: 0; }
+.result { font-size: 14px; padding: 10px 12px; border-radius: 6px; margin: 12px 0 0; display: none; }
+.result.ok { display: block; background: var(--green-soft); color: var(--green-ink); }
+.result.bad { display: block; background: var(--bad-soft); color: var(--bad-ink); }
+ol#suggestions { padding-left: 20px; margin: 12px 0 0; font-size: 14px; line-height: 1.5; }
+ol#suggestions li { margin-bottom: 8px; }
+ol#suggestions li::marker { color: var(--sky-ink); font-weight: 700; }
+ol#suggestions span { color: var(--muted); }
+#error { color: var(--bad-ink); min-height: 1em; }
 footer { color: var(--muted); font-size: 12px; padding-bottom: 30px; }
