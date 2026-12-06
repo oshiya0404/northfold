@@ -14,6 +14,10 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (res.status === 204) return null;
+  if (res.status === 401 && !path.startsWith("/api/login") && !path.startsWith("/api/signup")) {
+    showAuth(); // session expired or logged out: back to the login screen
+    throw new Error("Please log in.");
+  }
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
@@ -174,6 +178,57 @@ $("#suggest-form").addEventListener("submit", async (e) => {
   } catch (err) { showError(err); }
 });
 
+// ---------- log in / sign up / log out ----------
+
+let mode = "login";
+
+function showAuth() {
+  $("#app-view").hidden = true;
+  $("#who").hidden = true;
+  $("#auth-view").hidden = false;
+}
+
+function showApp(user) {
+  $("#auth-view").hidden = true;
+  $("#app-view").hidden = false;
+  $("#who").hidden = false;
+  $("#who-email").textContent = user.email; // textContent never runs HTML
+}
+
+document.querySelectorAll(".tab").forEach((tab) =>
+  tab.addEventListener("click", () => {
+    mode = tab.dataset.mode;
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    $("#auth-submit").textContent = mode === "login" ? "Log in" : "Create account";
+    $("#pw-hint").hidden = mode === "login";
+    $("#auth-form").password.autocomplete = mode === "login" ? "current-password" : "new-password";
+    $("#auth-error").textContent = "";
+  }));
+
+$("#auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    const user = await api("POST", `/api/${mode}`, { email: f.email.value, password: f.password.value });
+    f.reset();
+    $("#auth-error").textContent = "";
+    await enterApp(user);
+  } catch (err) {
+    $("#auth-error").textContent = err.message;
+  }
+});
+
+$("#logout").addEventListener("click", async () => {
+  await api("POST", "/api/logout");
+  showAuth();
+});
+
+async function enterApp(user) {
+  showApp(user);
+  await loadProfile();
+  await refresh();
+}
+
 // ---------- start ----------
 
 async function refresh() {
@@ -185,4 +240,5 @@ async function refresh() {
 // show tomorrow's date in Toronto every evening after 7 pm).
 const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
 $("#txn-form").date.value = today.toISOString().slice(0, 10);
-loadProfile().then(refresh).catch(showError);
+// On page load: already logged in (valid cookie)? Go straight to the app.
+api("GET", "/api/me").then(enterApp).catch(() => showAuth());

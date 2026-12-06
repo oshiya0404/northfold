@@ -21,6 +21,20 @@
 body { margin: 0; background: var(--bg); color: var(--ink); }
 header, main, footer { max-width: 960px; margin: 0 auto; padding: 0 20px; }
 header { padding-top: 36px; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+#who { font-size: 14px; color: var(--muted); }
+button.ghost { background: none; color: var(--sky-ink); border: 1px solid var(--line); padding: 6px 12px; }
+[hidden] { display: none !important; }
+
+.auth { max-width: 960px; margin: 20px auto; padding: 0 20px; }
+.auth-card { max-width: 380px; margin: 0 auto; }
+.auth-card form { display: flex; flex-direction: column; gap: 12px; }
+.auth-card input { width: 100%; }
+.tabs { display: flex; gap: 6px; margin-bottom: 16px; background: var(--sky-soft); padding: 4px; border-radius: 10px; }
+.tab { flex: 1; background: none; color: var(--sky-ink); font-weight: 600; }
+.tab.active { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px rgba(15, 37, 51, .12); }
+.hint { margin: -6px 0 0; font-size: 12px; color: var(--muted); }
+.auth-error { color: var(--bad-ink); min-height: 1em; margin: 0; font-size: 14px; }
 h1 { margin: 0; font-size: 30px; letter-spacing: -0.5px; color: var(--ink); }
 h1::after { content: ""; display: block; width: 44px; height: 5px; border-radius: 3px; margin-top: 6px; background: linear-gradient(90deg, var(--green), var(--sky)); }
 header p { color: var(--muted); margin: 6px 0 24px; }

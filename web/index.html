@@ -8,11 +8,32 @@
 </head>
 <body>
   <header>
-    <h1>Northfold</h1>
+    <div class="top">
+      <h1>Northfold</h1>
+      <div id="who" hidden><span id="who-email"></span> <button id="logout" class="ghost">Log out</button></div>
+    </div>
     <p>Your TFSA, FHSA and RRSP room across every bank, in one place.</p>
   </header>
 
-  <main>
+  <!-- Shown when logged out -->
+  <section id="auth-view" class="auth" hidden>
+    <div class="panel auth-card">
+      <div class="tabs">
+        <button type="button" data-mode="login" class="tab active">Log in</button>
+        <button type="button" data-mode="signup" class="tab">Create account</button>
+      </div>
+      <form id="auth-form">
+        <label>Email <input name="email" type="email" autocomplete="email" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+        <p class="hint" id="pw-hint" hidden>At least 8 characters.</p>
+        <button id="auth-submit">Log in</button>
+        <p id="auth-error" class="auth-error" role="alert"></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- Shown when logged in -->
+  <main id="app-view" hidden>
     <section id="room" class="cards"></section>
 
     <section class="panel two">
