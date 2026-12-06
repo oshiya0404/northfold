@@ -297,11 +297,12 @@ $("#logout").addEventListener("click", async () => {
 
 async function enterApp(user) {
   showApp(user);
-  await loadProfile();
+  showView("portfolio"); // home screen: account value and holdings first
+  await loadProfile();   // the room tracker loads in the background
   await refresh();
 }
 
-// ---------- navigation: Room tracker / Markets / Portfolio ----------
+// ---------- navigation: Portfolio (home) / Markets / Room tracker ----------
 
 document.querySelectorAll(".nav-btn").forEach((btn) =>
   btn.addEventListener("click", () => showView(btn.dataset.view)));
@@ -573,10 +574,10 @@ TICKS.ALL = TICKS["1Y"];
 // pts: [{time, value, volume?}] in cents. Layout: line on top, optional
 // volume bars under it, dates along the bottom, prices down the right.
 // `base` is what "up or down" is measured against (a dashed line).
-function plot(box, pts, { rg, base, volume = false }) {
+function plot(box, pts, { rg, base, volume = false, height = 240 }) {
   const W = box.clientWidth || 800;
   const R = 72;                                  // right gutter for price labels
-  const PT = 10, PH = 240;                       // price area: top, height
+  const PT = 10, PH = height;                    // price area: top, height
   const VH = volume ? 44 : 0, VT = PT + PH + (volume ? 8 : 0);
   const H = VT + VH + 24;                        // + room for date labels
   const plotW = W - R;
@@ -845,7 +846,7 @@ async function loadHistory() {
       return;
     }
     const pts = h.points.map((p) => ({ time: p.time, value: p.valueCents }));
-    plot(box, pts, { rg: pfRange, base: pts[0].value });
+    plot(box, pts, { rg: pfRange, base: pts[0].value, height: 150 }); // short: holdings fit on the first screen
     $("#pf-period").innerHTML = `<span class="${dir(h.changeCents)}">${signed(h.changeCents)} (${pct(h.changePct)})</span> ${LABEL[pfRange]}`;
   } catch (err) {
     box.innerHTML = `<p class="hint">${esc(err.message)}</p>`;

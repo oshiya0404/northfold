@@ -195,3 +195,4 @@ td small { font-weight: 400; }
 .ledger td { font-size: 13px; border-bottom: none; padding-top: 3px; padding-bottom: 3px; }
 .ledger tr.entry-first td { border-top: 1px solid #e3edf3; padding-top: 9px; }
 #pf-gain small { font-size: 13px; }
+#pf-chart { min-height: 190px; }
