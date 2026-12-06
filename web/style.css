@@ -91,3 +91,35 @@ ol#suggestions li::marker { color: var(--sky-ink); font-weight: 700; }
 ol#suggestions span { color: var(--muted); }
 #error { color: var(--bad-ink); min-height: 1em; }
 footer { color: var(--muted); font-size: 12px; padding-bottom: 30px; }
+
+/* ---------- navigation ---------- */
+.nav { display: flex; gap: 6px; margin: 4px 0 18px; }
+.nav-btn { background: none; color: var(--muted); border: 1px solid var(--line); }
+.nav-btn.active { background: var(--sky-soft); color: var(--sky-ink); border-color: var(--sky-soft); }
+
+/* ---------- markets ---------- */
+.feed-note { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+.indexes { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.index { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.ix-label { font-size: 13px; font-weight: 700; }
+.ix-label span { color: var(--muted); font-weight: 400; font-size: 12px; }
+.ix-price { font-size: 22px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.ix-change, .quotes td { font-variant-numeric: tabular-nums; }
+.up { color: var(--green-ink); }
+.down { color: var(--bad-ink); }
+
+.search { position: relative; }
+.search input { width: 100%; }
+.results { position: absolute; z-index: 5; left: 0; right: 0; margin: 4px 0 0; padding: 4px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 37, 51, .12); display: block; list-style: none; }
+.results li { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-radius: 6px; font-size: 14px; }
+.results li:hover { background: var(--sky-soft); }
+.results small { color: var(--muted); margin-left: 6px; }
+.results .none { color: var(--muted); }
+button.star { background: none; color: #f5a524; font-size: 18px; padding: 0 4px; }
+
+/* Price flashes: green when it ticks up, orange-red when it ticks down. */
+@keyframes flashUp { from { background: var(--green-soft); } to { background: transparent; } }
+@keyframes flashDown { from { background: var(--bad-soft); } to { background: transparent; } }
+.flash-up { animation: flashUp 1s ease-out; }
+.flash-down { animation: flashDown 1s ease-out; }

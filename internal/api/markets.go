@@ -115,7 +115,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, u store.User) {
 	writeJSON(w, http.StatusOK, assets)
 }
 
-const maxStreamSymbols = 20
+const maxStreamSymbols = 30 // room for the 4 index ETFs + a full 20-stock watchlist
 
 // stream: GET /api/market/stream?symbols=AAPL,SPY
 //

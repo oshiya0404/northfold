@@ -185,6 +185,8 @@ let mode = "login";
 function showAuth() {
   $("#app-view").hidden = true;
   $("#who").hidden = true;
+  $("#nav").hidden = true;
+  stopStream();
   $("#auth-view").hidden = false;
   showPane("login");
   setMode("login"); // always come back to the "Log in" tab
@@ -194,6 +196,7 @@ function showApp(user) {
   $("#auth-view").hidden = true;
   $("#app-view").hidden = false;
   $("#who").hidden = false;
+  $("#nav").hidden = false;
   $("#who-email").textContent = user.email; // textContent never runs HTML
 }
 
@@ -295,6 +298,163 @@ async function enterApp(user) {
   await loadProfile();
   await refresh();
 }
+
+// ---------- navigation: Room tracker / Markets ----------
+
+document.querySelectorAll(".nav-btn").forEach((btn) =>
+  btn.addEventListener("click", () => showView(btn.dataset.view)));
+
+function showView(view) {
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  $("#tracker-view").hidden = view !== "tracker";
+  $("#markets-view").hidden = view !== "markets";
+  if (view === "markets") loadMarkets();
+  else stopStream(); // no live prices needed on the tracker: save the data budget
+}
+
+// ---------- markets ----------
+
+const INDEXES = [
+  { symbol: "SPY", label: "S&P 500" },
+  { symbol: "QQQ", label: "NASDAQ-100" },
+  { symbol: "DIA", label: "Dow Jones" },
+  { symbol: "EWC", label: "Canada" },
+];
+let watchlist = [];
+const quotes = {}; // latest quote per symbol
+
+const pct = (p) => (p >= 0 ? "+" : "") + p.toFixed(2) + "%";
+const signed = (c) => (c >= 0 ? "+" : "-") + money(Math.abs(c)).replace("-", "");
+const dir = (c) => (c > 0 ? "up" : c < 0 ? "down" : "");
+
+async function loadMarkets() {
+  $("#market-error").textContent = "";
+  try {
+    watchlist = await api("GET", "/api/watchlist");
+  } catch (err) {
+    $("#market-error").textContent = err.message;
+    return;
+  }
+  renderIndexes();
+  renderWatchlist();
+  startStream();
+}
+
+function renderIndexes() {
+  $("#indexes").innerHTML = INDEXES.map((ix) => `
+    <div class="index" data-symbol="${ix.symbol}">
+      <div class="ix-label">${ix.label} <span>${ix.symbol}</span></div>
+      <div class="ix-price" data-field="price">—</div>
+      <div class="ix-change" data-field="change">&nbsp;</div>
+    </div>`).join("");
+  INDEXES.forEach((ix) => quotes[ix.symbol] && paint(quotes[ix.symbol], false));
+}
+
+function renderWatchlist() {
+  $("#watch-empty").hidden = watchlist.length > 0;
+  $("#watchlist").innerHTML = watchlist.map((sym) => `
+    <tr data-symbol="${esc(sym)}">
+      <td><b>${esc(sym)}</b></td>
+      <td class="num" data-field="price">—</td>
+      <td class="num" data-field="change">&nbsp;</td>
+      <td class="num"><button class="link" data-unwatch="${esc(sym)}" title="Remove from watchlist">✕</button></td>
+    </tr>`).join("");
+  watchlist.forEach((sym) => quotes[sym] && paint(quotes[sym], false));
+}
+
+// paint updates every place a symbol is shown, and briefly flashes
+// green or red when the price moves, like a trading screen.
+function paint(q, flash = true) {
+  const prev = quotes[q.symbol];
+  quotes[q.symbol] = q;
+  document.querySelectorAll(`[data-symbol="${q.symbol}"]`).forEach((el) => {
+    el.querySelector('[data-field="price"]').textContent = money(q.priceCents);
+    const ch = el.querySelector('[data-field="change"]');
+    ch.textContent = `${signed(q.changeCents)} (${pct(q.changePct)})`;
+    ch.className = ch.className.replace(/\b(up|down)\b/g, "").trim() + " " + dir(q.changeCents);
+    if (flash && prev && prev.priceCents !== q.priceCents) {
+      const cls = q.priceCents > prev.priceCents ? "flash-up" : "flash-down";
+      el.classList.remove("flash-up", "flash-down");
+      void el.offsetWidth; // restart the CSS animation
+      el.classList.add(cls);
+    }
+  });
+  $("#feed-note").textContent = q.source === "simulated"
+    ? "Simulated prices (no market-data keys set)."
+    : `Live prices from ${q.source.replace("alpaca-", "").toUpperCase()}${q.delayed ? " (delayed)" : ""}.`;
+}
+
+// ---------- live stream (Server-Sent Events) ----------
+
+let stream = null;
+
+function startStream() {
+  stopStream();
+  const symbols = [...new Set([...INDEXES.map((i) => i.symbol), ...watchlist])];
+  // EventSource keeps one request open; the server pushes "quote" events,
+  // and the browser reconnects by itself if the connection drops.
+  stream = new EventSource(`/api/market/stream?symbols=${symbols.join(",")}`);
+  stream.addEventListener("quote", (e) => paint(JSON.parse(e.data)));
+}
+
+function stopStream() {
+  if (stream) stream.close();
+  stream = null;
+}
+
+// ---------- search (waits until you stop typing) ----------
+
+let searchTimer;
+$("#search").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  if (!q) { $("#search-results").hidden = true; return; }
+  // "Debounce": only search 250 ms after the last keystroke, not on every key.
+  searchTimer = setTimeout(() => runSearch(q), 250);
+});
+
+async function runSearch(q) {
+  try {
+    const results = await api("GET", `/api/market/search?q=${encodeURIComponent(q)}`);
+    const list = $("#search-results");
+    list.hidden = false;
+    list.innerHTML = results.length
+      ? results.map((a) => `
+        <li>
+          <span><b>${esc(a.symbol)}</b> ${esc(a.name)} <small>${esc(a.exchange)}</small></span>
+          <button class="star" data-watch="${esc(a.symbol)}" title="Add to watchlist">${watchlist.includes(a.symbol) ? "★" : "☆"}</button>
+        </li>`).join("")
+      : "<li class='none'>No matches</li>";
+  } catch (err) {
+    $("#market-error").textContent = err.message;
+  }
+}
+
+$("#search-results").addEventListener("click", async (e) => {
+  const sym = e.target.dataset.watch;
+  if (!sym) return;
+  try {
+    watchlist = await api("PUT", `/api/watchlist/${encodeURIComponent(sym)}`);
+    e.target.textContent = "★";
+    renderWatchlist();
+    startStream(); // include the new stock in the live stream
+    $("#market-error").textContent = "";
+  } catch (err) {
+    $("#market-error").textContent = err.message;
+  }
+});
+
+$("#watchlist").addEventListener("click", async (e) => {
+  const sym = e.target.dataset.unwatch;
+  if (!sym) return;
+  try {
+    watchlist = await api("DELETE", `/api/watchlist/${encodeURIComponent(sym)}`);
+    renderWatchlist();
+    startStream();
+  } catch (err) {
+    $("#market-error").textContent = err.message;
+  }
+});
 
 // ---------- start ----------
 

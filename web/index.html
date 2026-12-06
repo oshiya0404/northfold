@@ -13,6 +13,10 @@
       <div id="who" hidden><span id="who-email"></span> <button id="logout" class="ghost">Log out</button></div>
     </div>
     <p>Your TFSA, FHSA and RRSP room across every bank, in one place.</p>
+    <nav id="nav" class="nav" hidden>
+      <button type="button" data-view="tracker" class="nav-btn active">Room tracker</button>
+      <button type="button" data-view="markets" class="nav-btn">Markets</button>
+    </nav>
   </header>
 
   <!-- Shown when logged out -->
@@ -74,6 +78,32 @@
 
   <!-- Shown when logged in -->
   <main id="app-view" hidden>
+    <!-- Markets: indexes, search, watchlist with live prices -->
+    <div id="markets-view" hidden>
+      <p id="feed-note" class="feed-note"></p>
+      <section id="indexes" class="indexes" aria-label="Market indexes"></section>
+
+      <section class="panel">
+        <h2>Find a stock</h2>
+        <div class="search">
+          <input id="search" type="search" placeholder="Search by name or ticker, e.g. Apple or NVDA" autocomplete="off" aria-label="Search stocks">
+          <ul id="search-results" class="results" hidden></ul>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Watchlist</h2>
+        <table class="quotes">
+          <thead><tr><th>Stock</th><th class="num">Price (USD)</th><th class="num">Today</th><th></th></tr></thead>
+          <tbody id="watchlist"></tbody>
+        </table>
+        <p id="watch-empty" class="hint">Search for a stock above and press ☆ to watch it.</p>
+      </section>
+      <p id="market-error" class="auth-error" role="alert"></p>
+    </div>
+
+    <!-- Room tracker: everything below -->
+    <div id="tracker-view">
     <section id="room" class="cards"></section>
 
     <section class="panel two">
@@ -139,6 +169,7 @@
     </section>
 
     <p id="error" role="alert"></p>
+    </div>
   </main>
 
   <footer>Estimates only, not tax advice. Always confirm with your CRA My Account.</footer>

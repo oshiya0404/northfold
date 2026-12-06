@@ -159,3 +159,25 @@ func TestManySubscribersConcurrently(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestNewViewersGetPricesWithoutWaiting(t *testing.T) {
+	p := &tickingProvider{}
+	h := NewHub(p)
+	h.minInterval = time.Hour // the regular schedule would make us wait an hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.Run(ctx)
+	time.Sleep(20 * time.Millisecond)
+
+	s := h.Subscribe([]string{"AAPL"})
+	receive(t, s) // arrives right away thanks to the wake-up
+
+	before := atomic.LoadInt64(&p.calls)
+	for i := 0; i < 20; i++ { // 20 more tabs on the same stock
+		h.Subscribe([]string{"AAPL"})
+	}
+	time.Sleep(50 * time.Millisecond)
+	if extra := atomic.LoadInt64(&p.calls) - before; extra != 0 {
+		t.Fatalf("already-priced stock was fetched %d extra times", extra)
+	}
+}

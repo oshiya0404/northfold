@@ -24,6 +24,8 @@ type Hub struct {
 	mu   sync.Mutex
 	subs map[*Subscription]struct{}
 	last map[string]Quote // most recent quote per symbol
+
+	wake chan struct{} // nudges Run to fetch now when someone new subscribes
 }
 
 // Subscription is one viewer (e.g. one browser tab) and the symbols it watches.
@@ -39,6 +41,7 @@ func NewHub(p Provider) *Hub {
 		minInterval:    3 * time.Second,
 		subs:           map[*Subscription]struct{}{},
 		last:           map[string]Quote{},
+		wake:           make(chan struct{}, 1),
 	}
 }
 
@@ -59,6 +62,11 @@ func (h *Hub) Subscribe(symbols []string) *Subscription {
 			default:
 			}
 		}
+	}
+	// Wake the loop so a new page gets prices now, not after the next wait.
+	select {
+	case h.wake <- struct{}{}:
+	default: // a wake-up is already pending
 	}
 	return s
 }
@@ -127,25 +135,55 @@ func (h *Hub) Last(symbol string) (Quote, bool) {
 	return q, ok
 }
 
+// fetch gets quotes for symbols and publishes them. It returns false if ctx ended.
+func (h *Hub) fetch(ctx context.Context, symbols []string) bool {
+	for _, sym := range symbols {
+		q, err := h.provider.Quote(ctx, sym)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			log.Printf("price stream: %s: %v", sym, err)
+			continue
+		}
+		h.publish(q)
+	}
+	return true
+}
+
+// missing returns watched symbols the hub has no price for yet.
+func (h *Hub) missing() []string {
+	var out []string
+	for _, sym := range h.watched() {
+		if _, ok := h.Last(sym); !ok {
+			out = append(out, sym)
+		}
+	}
+	return out
+}
+
 // Run polls until ctx is cancelled (when the server shuts down).
 func (h *Hub) Run(ctx context.Context) {
 	for {
 		symbols := h.watched()
-		for _, sym := range symbols {
-			q, err := h.provider.Quote(ctx, sym)
-			if err != nil {
-				if ctx.Err() != nil {
+		if !h.fetch(ctx, symbols) {
+			return
+		}
+		next := time.After(h.interval(len(symbols)))
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-h.wake:
+				// Someone new is watching: fetch ONLY stocks we have no price
+				// for yet, so opening many tabs can't break the rate budget.
+				if !h.fetch(ctx, h.missing()) {
 					return
 				}
-				log.Printf("price stream: %s: %v", sym, err)
-				continue
+			case <-next:
+				break wait
 			}
-			h.publish(q)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(h.interval(len(symbols))):
 		}
 	}
 }
