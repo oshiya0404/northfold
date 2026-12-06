@@ -90,10 +90,20 @@ func (b alpacaBar) toBar() Bar {
 		Low: dollarsToCents(b.L), Close: dollarsToCents(b.C), Volume: b.V}
 }
 
-// isUS: Alpaca only has US listings. Canadian tickers (".TO") go elsewhere.
-func isUS(symbol string) bool {
-	return !strings.Contains(symbol, ".") || strings.Count(symbol, ".") == 1 && len(symbol[strings.Index(symbol, ".")+1:]) == 1
+// IsCanadian reports whether a ticker is listed in Canada: ".TO" is the
+// Toronto Stock Exchange, ".V" the TSX Venture, ".NE" Cboe Canada, ".CN" the CSE.
+// (US class shares like "BRK.B" are still US.)
+func IsCanadian(symbol string) bool {
+	for _, suffix := range []string{".TO", ".V", ".NE", ".CN"} {
+		if strings.HasSuffix(symbol, suffix) {
+			return true
+		}
+	}
+	return false
 }
+
+// Alpaca only has US listings; Canadian tickers go to another provider.
+func isUS(symbol string) bool { return !IsCanadian(symbol) }
 
 // Quote uses the "snapshot" endpoint: latest trade plus yesterday's bar in one call.
 func (a *Alpaca) Quote(ctx context.Context, symbol string) (Quote, error) {
