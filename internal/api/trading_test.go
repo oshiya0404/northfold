@@ -220,3 +220,35 @@ func TestTodaysChangeCountsFromBuyPrice(t *testing.T) {
 		t.Fatalf("today = %v, want +$30 (10 shares × $3 since buying)", p.Positions[0].DayChange)
 	}
 }
+
+// 50 buy requests arrive at the same moment (a double-clicking user, a
+// retrying phone, or a script). Each costs $3,000 and there's $100,000:
+// exactly 33 can succeed, and the account must end at exactly $1,000.
+func TestConcurrentBuysCannotOverspend(t *testing.T) {
+	b, prices := newTradingServer(t)
+	prices.set("AAPL", 300_00, 300_00)
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[int]int{}
+	for range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			code := b.call("POST", "/api/orders", `{"symbol":"AAPL","side":"buy","type":"market","quantity":10}`, nil)
+			mu.Lock()
+			codes[code]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	if codes[http.StatusCreated] != 33 || codes[http.StatusUnprocessableEntity] != 17 {
+		t.Fatalf("responses = %v, want 33 × 201 and 17 × 422", codes)
+	}
+	var p portfolio
+	b.call("GET", "/api/portfolio", "", &p)
+	if p.Cash != 1_000_00 || p.Positions[0].Quantity != 330 {
+		t.Fatalf("cash %v, shares %d: want $1,000 left and 330 shares", p.Cash, p.Positions[0].Quantity)
+	}
+}
